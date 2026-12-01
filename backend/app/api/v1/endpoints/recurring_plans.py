@@ -287,20 +287,15 @@ async def get_recurring_plan(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
     service: RecurringPlanService = Depends(get_recurring_plan_service),
-    cache_service: CacheService = Depends(get_cache_service),
 ):
     """
-    Get recurring plan details by ID with Redis caching.
-
-    **Optimization (v6.6.0):** Uses Redis caching with 30-minute TTL.
-    Cache invalidated after mutations.
+    Get the current user's recurring plan details by ID.
 
     Args:
         plan_id: Recurring plan ID
         current_user: Authenticated user
         session: Database session
         service: Recurring plan service
-        cache_service: Cache service
 
     Returns:
         Recurring plan with full details
@@ -308,17 +303,6 @@ async def get_recurring_plan(
     Raises:
         404: If plan not found or doesn't belong to user
     """
-    # Try cache first
-    cache_key = CacheKey.recurring_plan_detail(plan_id)
-    cached = await cache_service.get(cache_key)
-
-    if cached:
-        logger.info("[RECURRING_PLAN_CACHE] Detail cache HIT: plan_id=%s", plan_id)
-        return RecurringPlanResponse(**cached)
-
-    logger.info("[RECURRING_PLAN_CACHE] Detail cache MISS, fetching from DB")
-
-    # Fetch from DB (optimized version from Phase 2.1)
     plan_details = await service.get_plan_with_details(
         session=session,
         plan_id=plan_id,
@@ -330,10 +314,6 @@ async def get_recurring_plan(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Recurring plan with ID {plan_id} not found",
         )
-
-    # Cache with TTL (30 min)
-    await cache_service.set(cache_key, plan_details, ttl=1800)
-    logger.info("[RECURRING_PLAN_CACHE] Detail cached: ttl=1800s")
 
     return RecurringPlanResponse(**plan_details)
 
