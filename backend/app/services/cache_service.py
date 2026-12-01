@@ -147,11 +147,6 @@ class CacheKey:
         return cls(prefix="recurring_plans", parts=(str(user_id), "list"))
 
     @classmethod
-    def recurring_plan_detail(cls, plan_id: int) -> "CacheKey":
-        """Cache key for single recurring plan detail."""
-        return cls(prefix="recurring_plans", parts=(str(plan_id),))
-
-    @classmethod
     def recurring_plan_stats(cls, user_id: int) -> "CacheKey":
         """Cache key for recurring plan statistics."""
         return cls(prefix="recurring_plans", parts=(str(user_id), "stats"))

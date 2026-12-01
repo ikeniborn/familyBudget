@@ -352,7 +352,8 @@ class RecurringPlanResponse(BaseModel):
     )
 
     is_active: bool = Field(description="Active status")
-    next_generation_date: date | None = Field(default=None, description="Next scheduled date")
+    next_payment_date: date | None = Field(default=None, description="Earliest upcoming recorded or scheduled payment")
+    next_generation_date: date | None = Field(default=None, description="First occurrence pending generation")
     last_generated_date: date | None = Field(default=None, description="Last generated date")
 
     created_at: datetime = Field(description="Creation timestamp")
