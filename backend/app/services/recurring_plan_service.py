@@ -7,7 +7,7 @@ of BudgetFact records based on frequency settings.
 from datetime import date, datetime, time, timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import and_, case, or_
+from sqlalchemy import and_, case, delete, or_
 from sqlalchemy import func as sa_func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -143,27 +143,9 @@ class RecurringPlanService:
         await session.flush()  # Get plan.id
 
         # Generate initial facts (3 months ahead)
-        generated_count = await self._generate_facts_for_plan(
-            session=session,
-            plan=plan,
-            horizon_days=DEFAULT_GENERATION_HORIZON_DAYS,
+        generated_count, reminders_created = await self._generate_facts_for_plan(
+            session=session, plan=plan, horizon_days=DEFAULT_GENERATION_HORIZON_DAYS,
         )
-
-        # Create reminders for generated facts (if enabled)
-        reminders_created = 0
-        if generated_count > 0:
-            # Get IDs of newly generated facts
-            facts_stmt = select(BudgetFact.id).where(
-                BudgetFact.recurring_plan_id == plan.id
-            ).order_by(BudgetFact.fact_date)
-            facts_result = await session.execute(facts_stmt)
-            fact_ids = list(facts_result.scalars().all())
-
-            reminders_created = await self._create_reminders_for_facts(
-                session=session,
-                recurring_plan=plan,
-                fact_ids=fact_ids,
-            )
 
         await session.commit()
         await session.refresh(plan)
@@ -229,23 +211,27 @@ class RecurringPlanService:
                 raise ValueError("End date must be on or after start date")
             plan.end_date = data.end_date
 
+        reactivating = data.is_active is True and not plan.is_active
         if data.is_active is not None:
             plan.is_active = data.is_active
-            if data.is_active:
-                # Reactivating - recalculate next generation date
-                today = now_local().date()
-                plan.next_generation_date = self._calculate_next_occurrence(
-                    frequency_type=plan.frequency_type,
-                    frequency_value=plan.frequency_value,
-                    start_date=plan.start_date,
-                    from_date=today,
-                )
+
+        if reactivating or (regenerate_future and plan.is_active):
+            from_date = now_local().date()
+            if not reactivating and plan.next_generation_date:
+                # Preserve any pending occurrences missed by the daily job.
+                from_date = min(from_date, plan.next_generation_date - timedelta(days=1))
+            plan.next_generation_date = self._calculate_next_occurrence(
+                frequency_type=plan.frequency_type,
+                frequency_value=plan.frequency_value,
+                start_date=plan.start_date,
+                from_date=max(from_date, plan.start_date - timedelta(days=1)),
+            )
 
         plan.updated_at = now_utc().replace(tzinfo=None)
 
         # Optionally regenerate future facts
         if regenerate_future and plan.is_active:
-            await self._delete_future_facts(session, plan_id)
+            await self._delete_future_facts(session, plan)
             await self._generate_facts_for_plan(
                 session=session,
                 plan=plan,
@@ -293,7 +279,7 @@ class RecurringPlanService:
         plan.updated_at = now_utc().replace(tzinfo=None)
 
         if delete_future_facts:
-            deleted_count = await self._delete_future_facts(session, plan_id)
+            deleted_count = await self._delete_future_facts(session, plan)
             logger.info("[RECURRING] Deleted %s future facts for plan %s", deleted_count, plan_id)
 
         await session.commit()
@@ -325,6 +311,21 @@ class RecurringPlanService:
             return None
         return plan
 
+    @staticmethod
+    def _next_payment_date_expression():
+        today = now_local().date()
+        recorded = (
+            select(sa_func.min(BudgetFact.fact_date))
+            .where(BudgetFact.recurring_plan_id == RecurringPlan.id, BudgetFact.fact_date >= today)
+            .correlate(RecurringPlan)
+            .scalar_subquery()
+        )
+        pending = case(
+            (and_(RecurringPlan.is_active, RecurringPlan.next_generation_date >= today),
+             RecurringPlan.next_generation_date),
+        )
+        return sa_func.least(recorded, pending).label("next_payment_date")
+
     async def get_plan_with_details(
         self,
         session: AsyncSession,
@@ -353,6 +354,7 @@ class RecurringPlanService:
                 Article.type.label("article_type"),
                 FinancialCenter.name.label("fc_name"),
                 CostCenter.name.label("cc_name"),
+                self._next_payment_date_expression(),
             )
             .join(Article, RecurringPlan.article_id == Article.id)
             .join(FinancialCenter, RecurringPlan.financial_center_id == FinancialCenter.id)
@@ -393,6 +395,7 @@ class RecurringPlanService:
             "description": plan.description,
             "record_type": plan.record_type,
             "is_active": plan.is_active,
+            "next_payment_date": row.next_payment_date,
             "next_generation_date": plan.next_generation_date,
             "last_generated_date": plan.last_generated_date,
             "created_at": plan.created_at,
@@ -481,7 +484,7 @@ class RecurringPlanService:
 
         # Get paginated results with joins
         query = (
-            select(RecurringPlan, Article, FinancialCenter)
+            select(RecurringPlan, Article, FinancialCenter, self._next_payment_date_expression())
             .outerjoin(Article, RecurringPlan.article_id == Article.id)
             .outerjoin(FinancialCenter, RecurringPlan.financial_center_id == FinancialCenter.id)
             .where(RecurringPlan.user_id == user_id)
@@ -518,7 +521,7 @@ class RecurringPlanService:
 
         # Build response
         items = []
-        for plan, article, fc in rows:
+        for plan, article, fc, next_payment_date in rows:
             items.append({
                 "id": plan.id,
                 "user_id": plan.user_id,
@@ -545,6 +548,7 @@ class RecurringPlanService:
                 "enable_reminder": plan.enable_reminder,
                 "reminder_hour": plan.reminder_hour,
                 "reminder_minute": plan.reminder_minute,
+                "next_payment_date": next_payment_date,
                 "next_generation_date": plan.next_generation_date,
                 "last_generated_date": plan.last_generated_date,
                 "created_at": plan.created_at,
@@ -595,36 +599,13 @@ class RecurringPlanService:
         total_reminders_created = 0
         for plan in plans:
             try:
-                new_generated = await self._generate_facts_for_plan(
+                new_generated, reminders_created = await self._generate_facts_for_plan(
                     session=session,
                     plan=plan,
                     horizon_days=horizon_days,
                 )
                 total_generated += new_generated
-
-                # Create reminders for newly generated facts (if enabled)
-                if new_generated > 0:
-                    # Get IDs of facts generated in this iteration
-                    # Use last_generated_date as reference (facts >= last_generated_date are new)
-                    facts_stmt = select(BudgetFact.id).where(
-                        BudgetFact.recurring_plan_id == plan.id,
-                        BudgetFact.fact_date >= plan.last_generated_date  # Only new facts
-                    ).order_by(BudgetFact.fact_date)
-                    facts_result = await session.execute(facts_stmt)
-                    new_fact_ids = list(facts_result.scalars().all())
-
-                    reminders_created = await self._create_reminders_for_facts(
-                        session=session,
-                        recurring_plan=plan,
-                        fact_ids=new_fact_ids,
-                    )
-                    total_reminders_created += reminders_created
-
-                    logger.info(
-                        "[SCHEDULER] Plan %s: generated %s facts, "
-                        "created %s reminders",
-                        plan.id, new_generated, reminders_created,
-                    )
+                total_reminders_created += reminders_created
 
             except Exception as e:
                 logger.error("[RECURRING] Error generating facts for plan %s: %s", plan.id, e)
@@ -650,7 +631,7 @@ class RecurringPlanService:
         session: AsyncSession,
         plan: RecurringPlan,
         horizon_days: int,
-    ) -> int:
+    ) -> tuple[int, int]:
         """
         Generate BudgetFact records for a single plan.
 
@@ -665,11 +646,11 @@ class RecurringPlanService:
             horizon_days: How many days ahead to generate
 
         Returns:
-            Number of facts generated
+            Counts of generated facts and reminders
         """
         today = now_local().date()
         horizon_date = today + timedelta(days=horizon_days)
-        generated_count = 0
+        generated_facts: list[BudgetFact] = []
         iteration = 0
 
         # Start from next_generation_date or calculate from start
@@ -689,7 +670,7 @@ class RecurringPlanService:
             if iteration > MAX_ITERATIONS:
                 logger.error(
                     f"[RECURRING] Plan {plan.id}: Hit MAX_ITERATIONS limit ({MAX_ITERATIONS})! "
-                    f"Generated {generated_count} facts. Breaking loop."
+                    f"Generated {len(generated_facts)} facts. Breaking loop."
                 )
                 break
 
@@ -698,7 +679,7 @@ class RecurringPlanService:
                 plan.is_active = False
                 plan.next_generation_date = None
                 logger.info(
-                    f"[RECURRING] Plan {plan.id}: Reached end_date after {generated_count} facts"
+                    f"[RECURRING] Plan {plan.id}: Reached end_date after {len(generated_facts)} facts"
                 )
                 break
 
@@ -707,20 +688,12 @@ class RecurringPlanService:
                 plan.is_active = False
                 plan.next_generation_date = None
                 logger.info(
-                    f"[RECURRING] Plan {plan.id}: Reached occurrences_count after {generated_count} facts"
+                    f"[RECURRING] Plan {plan.id}: Reached occurrences_count after {len(generated_facts)} facts"
                 )
                 break
 
-            # Check horizon limit ONLY for unbounded plans (no end_date and no occurrences_count)
-            # Bounded plans should generate ALL facts regardless of horizon
-            is_unbounded = (plan.end_date is None and plan.occurrences_count is None)
-            if is_unbounded and current_date > horizon_date:
-                logger.info(
-                    f"[RECURRING] Plan {plan.id}: Reached horizon after {generated_count} facts (unbounded plan)"
-                )
-                # Must set next_generation_date here: the break below skips the
-                # normal assignment at line ~773, leaving it None and causing
-                # the UI to show "—" for indefinite plans.
+            if current_date > horizon_date:
+                # Resume at the first ungenerated occurrence when it enters the window.
                 plan.next_generation_date = current_date
                 break
 
@@ -754,12 +727,12 @@ class RecurringPlanService:
                     updated_at=now_utc().replace(tzinfo=None),
                 )
                 session.add(fact)
-                generated_count += 1
+                generated_facts.append(fact)
                 plan.occurrences_generated += 1
                 plan.last_generated_date = current_date
 
                 logger.debug(
-                    f"[RECURRING] Plan {plan.id}: Created fact for {current_date} (total: {generated_count})"
+                    f"[RECURRING] Plan {plan.id}: Created fact for {current_date} (total: {len(generated_facts)})"
                 )
 
             # Calculate next occurrence
@@ -785,17 +758,21 @@ class RecurringPlanService:
         plan.updated_at = now_utc().replace(tzinfo=None)
 
         logger.info(
-            f"[RECURRING] Plan {plan.id}: Generated {generated_count} facts, "
+            f"[RECURRING] Plan {plan.id}: Generated {len(generated_facts)} facts, "
             f"next_generation_date={plan.next_generation_date}, is_active={plan.is_active}"
         )
 
-        return generated_count
+        reminders_created = 0
+        if plan.enable_reminder and generated_facts:
+            await session.flush()
+            reminders_created = await self._create_reminders_for_facts(session, plan, generated_facts)
+        return len(generated_facts), reminders_created
 
     async def _create_reminders_for_facts(
         self,
         session: AsyncSession,
         recurring_plan: RecurringPlan,
-        fact_ids: list[int],
+        facts: list[BudgetFact],
     ) -> int:
         """
         Create scheduled reminders for generated facts (if enable_reminder=true).
@@ -807,7 +784,7 @@ class RecurringPlanService:
         Args:
             session: Database session
             recurring_plan: Recurring plan with reminder settings
-            fact_ids: List of BudgetFact IDs to create reminders for
+            facts: Newly generated facts with assigned IDs
 
         Returns:
             Number of reminders created
@@ -818,10 +795,6 @@ class RecurringPlanService:
             - Idempotent: skips if reminder already exists for fact
             - Reminder datetime = fact_date + reminder_hour:minute
         """
-        if not recurring_plan.enable_reminder:
-            logger.info("[RECURRING_REMINDER] Plan %s: enable_reminder=false, skipping", recurring_plan.id)
-            return 0
-
         if recurring_plan.reminder_hour is None or recurring_plan.reminder_minute is None:
             logger.warning(
                 f"[RECURRING_REMINDER] Plan {recurring_plan.id} has enable_reminder=true "
@@ -829,12 +802,7 @@ class RecurringPlanService:
             )
             return 0
 
-        # Get facts
-        facts_stmt = select(BudgetFact).where(BudgetFact.id.in_(fact_ids))
-        facts_result = await session.execute(facts_stmt)
-        facts = list(facts_result.scalars().all())
-
-        # ✅ OPTIMIZATION: Batch check existing reminders (1 query instead of N)
+        fact_ids = [fact.id for fact in facts]
         existing_stmt = select(ScheduledReminder.fact_id).where(
             ScheduledReminder.fact_id.in_(fact_ids)
         )
@@ -931,7 +899,7 @@ class RecurringPlanService:
     async def _delete_future_facts(
         self,
         session: AsyncSession,
-        plan_id: int,
+        plan: RecurringPlan,
     ) -> int:
         """Delete future generated facts for a plan."""
         today = now_local().date()
@@ -939,7 +907,7 @@ class RecurringPlanService:
         statement = (
             select(BudgetFact)
             .where(
-                BudgetFact.recurring_plan_id == plan_id,
+                BudgetFact.recurring_plan_id == plan.id,
                 BudgetFact.fact_date > today,
             )
         )
@@ -947,8 +915,20 @@ class RecurringPlanService:
         result = await session.execute(statement)
         facts = list(result.scalars().all())
 
+        if not facts:
+            return 0
+
+        await session.execute(delete(ScheduledReminder).where(
+            ScheduledReminder.fact_id.in_([fact.id for fact in facts])
+        ))
         for fact in facts:
             await session.delete(fact)
+
+        await session.flush()
+        plan.occurrences_generated = max(0, plan.occurrences_generated - len(facts))
+        plan.last_generated_date = await session.scalar(
+            select(sa_func.max(BudgetFact.fact_date)).where(BudgetFact.recurring_plan_id == plan.id)
+        )
 
         return len(facts)
 

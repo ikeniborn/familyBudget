@@ -164,15 +164,16 @@
                 <!-- Set Password Form -->
                 <form id="set-password-form" class="space-y-4" onsubmit="handleSetPassword(event)">
                     <div class="form-control w-full">
-                        <label class="label">
+                        <label class="label" for="set-password-input">
                             <span class="label-text">Новый пароль</span>
                         </label>
                         <input type="password" name="password" id="set-password-input"
                                class="input input-bordered w-full"
                                placeholder="Минимум 12 символов"
-                               required minlength="12" maxlength="128" autocomplete="new-password">
+                               required minlength="12" maxlength="128" autocomplete="new-password"
+                               aria-describedby="set-password-hint set-password-error-text">
                         <label class="label">
-                            <span class="label-text-alt text-xs opacity-70">Заглавные и строчные буквы, цифры и спецсимволы</span>
+                            <span id="set-password-hint" class="label-text-alt text-xs opacity-70">От 12 до 128 символов. Добавьте заглавную и строчную латинские буквы, цифру и спецсимвол, например ! или @.</span>
                         </label>
                     </div>
                     <div class="form-control w-full">
@@ -184,7 +185,7 @@
                                placeholder="Повторите пароль"
                                required minlength="12" maxlength="128" autocomplete="new-password">
                     </div>
-                    <div id="set-password-error" class="alert alert-error hidden text-sm">
+                    <div id="set-password-error" role="alert" class="alert alert-error hidden text-sm">
                         <span id="set-password-error-text"></span>
                     </div>
                     <button type="submit" id="set-password-btn" class="btn btn-primary btn-sm">
@@ -419,7 +420,11 @@ async function handleSetPassword(e) {
         });
 
         const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || 'Ошибка установки пароля');
+        if (!response.ok) {
+            const detail = data.detail;
+            const reason = typeof detail === 'string' ? detail : detail?.message;
+            throw new Error(reason || 'Не удалось установить пароль');
+        }
 
         showToast('Пароль установлен', 'success');
         setTimeout(() => location.reload(), 1000);

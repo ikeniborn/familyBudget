@@ -10,7 +10,6 @@ Tests the RecurringPlanService functionality:
 
 import logging
 from datetime import date, timedelta
-from decimal import Decimal
 
 import pytest
 from sqlmodel import select
@@ -67,7 +66,7 @@ async def test_generate_exact_occurrences_count_facts(
         frequency_value=min(today.day, 28),
         start_date=today,
         occurrences_count=1,
-        amount=Decimal("1000.00"),
+        amount=1000,
         record_type="plan",
     )
 
@@ -134,7 +133,7 @@ async def test_generate_facts_bounded_by_end_date(
         frequency_value=target_day,
         start_date=start_date,
         end_date=second_fact_date,
-        amount=Decimal("5000.00"),
+        amount=5000,
         record_type="plan",
     )
 
@@ -191,7 +190,7 @@ async def test_facts_have_recurring_plan_id(session: AsyncSession, test_user: Us
         frequency_type="monthly",
         frequency_value=15,  # 15th of each month
         start_date=today,
-        amount=Decimal("50000.00"),
+        amount=50000,
         record_type="plan",
     )
 
@@ -258,7 +257,7 @@ async def test_logging_during_generation(
         frequency_value=min(today.day, 28),
         start_date=today,
         occurrences_count=5,
-        amount=Decimal("100.00"),
+        amount=100,
         record_type="plan",
     )
 

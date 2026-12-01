@@ -120,10 +120,51 @@ test.describe('Recurring Plans - Modal Recurring Mode', () => {
 test.describe('Recurring Plans - Page Sections & Navigation', () => {
   test('should render the recurring plans management section on /plan', async ({ page }) => {
     await page.setViewportSize(VIEWPORTS.desktop);
+    const listResponse = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === '/api/v1/recurring-plans/' && url.searchParams.get('is_active') === 'true';
+    });
     await navigateToPlanPage(page);
+    const response = await listResponse;
+    expect(response.ok()).toBe(true);
+    const { items } = await response.json() as { items: { id: number }[] };
 
-    const recurringMgmt = page.locator('#recurring-plan-stats, [id*="recurring"]').first();
-    await expect(recurringMgmt).toBeAttached({ timeout: 10000 });
+    await page.locator('#recurring-plans-toggle').check();
+    const emptyState = page.locator('#recurring-plans-empty-state');
+    if (items.length === 0) {
+      await expect(emptyState).toBeVisible();
+      return;
+    }
+
+    await expect(emptyState).toBeHidden();
+    const rows = page.locator('#recurring-plans-tbody tr');
+    await expect(rows).toHaveCount(items.length);
+    await expect(rows.first()).toBeVisible();
+    await expect(rows.first()).toHaveAttribute('data-plan-id', String(items[0].id));
+  });
+
+  test('shows the upcoming payment in the active schedule row and mobile card', async ({ page }) => {
+    const plan = {
+      id: 17, article_name: 'Подписка', financial_center_name: 'Счёт',
+      amount: 100, frequency_type: 'monthly', frequency_value: 15, occurrences_count: 12,
+      next_payment_date: '2027-01-15', next_generation_date: '2027-04-15',
+    };
+    await page.route('**/api/v1/recurring-plans/?is_active=true', route => route.fulfill({
+      json: { items: [plan], total: 1, skip: 0, limit: 50 },
+    }));
+    await page.setViewportSize(VIEWPORTS.desktop);
+    await navigateToPlanPage(page);
+    await page.locator('#recurring-plans-toggle').check();
+    const row = page.locator('#recurring-plans-tbody tr[data-plan-id="17"]');
+    await expect(row).toBeVisible();
+    await expect(row.locator('td').last()).toHaveText(plan.next_payment_date);
+    await expect(page.locator('#recurring-plans-empty-state')).toBeHidden();
+
+    await page.setViewportSize(VIEWPORTS.mobile);
+    const card = page.locator('#recurring-plans-cards .recurring-card-item[data-plan-id="17"]');
+    await expect(card).toBeVisible();
+    await expect(card).toContainText(plan.next_payment_date);
+    await expect(card).not.toContainText(plan.next_generation_date);
   });
 
   test('should navigate to /plan from the main UI', async ({ page }) => {

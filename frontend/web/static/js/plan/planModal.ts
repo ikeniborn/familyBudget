@@ -374,7 +374,7 @@ function renderRecurringPlansTable(plans: any[]): void {
     const amount = plan.amount
       ? Number(plan.amount).toLocaleString('ru-RU')
       : '—';
-    const nextDate = plan.next_generation_date || '—';
+    const nextDate = plan.next_payment_date || '—';
     const frequencyText = getFrequencyDisplayText(plan.frequency_type, plan.frequency_value);
     const durationText = getDurationDisplayText(plan);
 
