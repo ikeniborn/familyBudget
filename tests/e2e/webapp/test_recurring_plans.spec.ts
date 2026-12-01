@@ -120,10 +120,33 @@ test.describe('Recurring Plans - Modal Recurring Mode', () => {
 test.describe('Recurring Plans - Page Sections & Navigation', () => {
   test('should render the recurring plans management section on /plan', async ({ page }) => {
     await page.setViewportSize(VIEWPORTS.desktop);
+    const listResponse = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === '/api/v1/recurring-plans/' && url.searchParams.get('is_active') === 'true';
+    });
     await navigateToPlanPage(page);
+    const response = await listResponse;
+    expect(response.ok()).toBe(true);
+    const { items } = await response.json() as { items: { id: number }[] };
 
-    const recurringMgmt = page.locator('#recurring-plan-stats, [id*="recurring"]').first();
-    await expect(recurringMgmt).toBeAttached({ timeout: 10000 });
+    await page.locator('#recurring-plans-toggle').check();
+    const emptyState = page.locator('#recurring-plans-empty-state');
+    if (items.length === 0) {
+      await expect(emptyState).toBeVisible();
+      return;
+    }
+
+    await expect(emptyState).toBeHidden();
+    const rows = page.locator('#recurring-plans-tbody tr');
+    await expect(rows).toHaveCount(items.length);
+    await expect(rows.first()).toBeVisible();
+    await expect(rows.first()).toHaveAttribute('data-plan-id', String(items[0].id));
+
+    await page.setViewportSize(VIEWPORTS.mobile);
+    const cards = page.locator('#recurring-plans-cards .recurring-card-item');
+    await expect(cards).toHaveCount(items.length);
+    await expect(cards.first()).toBeVisible();
+    await expect(cards.first()).toHaveAttribute('data-plan-id', String(items[0].id));
   });
 
   test('should navigate to /plan from the main UI', async ({ page }) => {

@@ -595,6 +595,7 @@ class RecurringPlanService:
         total_reminders_created = 0
         for plan in plans:
             try:
+                first_pending_date = plan.next_generation_date
                 new_generated = await self._generate_facts_for_plan(
                     session=session,
                     plan=plan,
@@ -604,11 +605,9 @@ class RecurringPlanService:
 
                 # Create reminders for newly generated facts (if enabled)
                 if new_generated > 0:
-                    # Get IDs of facts generated in this iteration
-                    # Use last_generated_date as reference (facts >= last_generated_date are new)
                     facts_stmt = select(BudgetFact.id).where(
                         BudgetFact.recurring_plan_id == plan.id,
-                        BudgetFact.fact_date >= plan.last_generated_date  # Only new facts
+                        BudgetFact.fact_date.between(first_pending_date, plan.last_generated_date),
                     ).order_by(BudgetFact.fact_date)
                     facts_result = await session.execute(facts_stmt)
                     new_fact_ids = list(facts_result.scalars().all())
@@ -711,16 +710,8 @@ class RecurringPlanService:
                 )
                 break
 
-            # Check horizon limit ONLY for unbounded plans (no end_date and no occurrences_count)
-            # Bounded plans should generate ALL facts regardless of horizon
-            is_unbounded = (plan.end_date is None and plan.occurrences_count is None)
-            if is_unbounded and current_date > horizon_date:
-                logger.info(
-                    f"[RECURRING] Plan {plan.id}: Reached horizon after {generated_count} facts (unbounded plan)"
-                )
-                # Must set next_generation_date here: the break below skips the
-                # normal assignment at line ~773, leaving it None and causing
-                # the UI to show "—" for indefinite plans.
+            if current_date > horizon_date:
+                # Resume at the first ungenerated occurrence when it enters the window.
                 plan.next_generation_date = current_date
                 break
 

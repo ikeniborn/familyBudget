@@ -9,8 +9,7 @@ Tests the RecurringPlanService functionality:
 """
 
 import logging
-from datetime import date, timedelta
-from decimal import Decimal
+from datetime import date, datetime, timedelta
 
 import pytest
 from sqlmodel import select
@@ -67,7 +66,7 @@ async def test_generate_exact_occurrences_count_facts(
         frequency_value=min(today.day, 28),
         start_date=today,
         occurrences_count=1,
-        amount=Decimal("1000.00"),
+        amount=1000,
         record_type="plan",
     )
 
@@ -134,7 +133,7 @@ async def test_generate_facts_bounded_by_end_date(
         frequency_value=target_day,
         start_date=start_date,
         end_date=second_fact_date,
-        amount=Decimal("5000.00"),
+        amount=5000,
         record_type="plan",
     )
 
@@ -191,7 +190,7 @@ async def test_facts_have_recurring_plan_id(session: AsyncSession, test_user: Us
         frequency_type="monthly",
         frequency_value=15,  # 15th of each month
         start_date=today,
-        amount=Decimal("50000.00"),
+        amount=50000,
         record_type="plan",
     )
 
@@ -258,7 +257,7 @@ async def test_logging_during_generation(
         frequency_value=min(today.day, 28),
         start_date=today,
         occurrences_count=5,
-        amount=Decimal("100.00"),
+        amount=100,
         record_type="plan",
     )
 
@@ -269,3 +268,54 @@ async def test_logging_during_generation(
     assert "[RECURRING] Starting" in caplog.text
     assert f"Plan {plan.id}" in caplog.text
     assert "Generated" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("duration", ["count", "end_date"])
+async def test_finite_plan_uses_rolling_horizon(
+    session, test_user, test_article_root, test_financial_center, monkeypatch, duration
+):
+    service = RecurringPlanService()
+    year = date.today().year - 1
+    dates = [date(year, month, 1) for month in range(1, 13)]
+    today = dates[0] - timedelta(days=91)
+    monkeypatch.setattr(
+        "backend.app.services.recurring_plan_service.now_local",
+        lambda: datetime.combine(today, datetime.min.time()),
+    )
+    bounds = {"occurrences_count": 12} if duration == "count" else {"end_date": dates[-1]}
+    data = RecurringPlanCreate(
+        article_id=test_article_root.id,
+        financial_center_id=test_financial_center.id,
+        frequency_type="monthly",
+        frequency_value=1,
+        start_date=dates[0],
+        amount=1,
+        enable_reminder=True,
+        reminder_hour=12,
+        reminder_minute=0,
+        **bounds,
+    )
+    plan = await service.create_recurring_plan(session, data, test_user.id)
+
+    assert plan.is_active and plan.occurrences_generated == 0
+    assert plan.next_generation_date == dates[0]
+
+    # A delayed job can bring several payments into the window at once.
+    for index in range(2, len(dates)):
+        today = dates[index] - timedelta(days=90)
+        result = await service.generate_pending_facts(session)
+        expected_new = 3 if index == 2 else 1
+        assert result["facts_created"] == expected_new
+        assert result["reminders_created"] == expected_new
+        assert plan.occurrences_generated == index + 1
+        assert plan.next_generation_date == (dates[index + 1] if index < 11 else None)
+        assert (await service.generate_pending_facts(session))["facts_created"] == 0
+
+    assert not plan.is_active
+    actual = await session.scalars(
+        select(BudgetFact.fact_date)
+        .where(BudgetFact.recurring_plan_id == plan.id)
+        .order_by(BudgetFact.fact_date)
+    )
+    assert list(actual) == dates
