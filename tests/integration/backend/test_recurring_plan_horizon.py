@@ -1,6 +1,7 @@
 """Regression tests for finite recurring schedules and the active-plan list."""
 
 from datetime import date, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlmodel import select
@@ -10,6 +11,7 @@ from backend.app.models.fact import BudgetFact
 from backend.app.models.financial_center import FinancialCenter
 from backend.app.models.scheduled_reminder import ScheduledReminder
 from backend.app.schemas.recurring_plan import RecurringPlanCreate, RecurringPlanUpdate
+from backend.app.services.cache_service import CacheService
 from backend.app.services.recurring_plan_service import RecurringPlanService
 
 
@@ -20,6 +22,49 @@ async def plan_entities(db_session, test_user):
     db_session.add_all([article, account])
     await db_session.flush()
     return article, account
+
+
+async def test_detail_reflects_committed_changes_with_legacy_cache_entry(
+    authenticated_client, plan_entities, monkeypatch
+):
+    article, account = plan_entities
+    response = await authenticated_client.post(
+        "/api/v1/recurring-plans/",
+        json={
+            "article_id": article.id,
+            "financial_center_id": account.id,
+            "frequency_type": "monthly",
+            "frequency_value": 1,
+            "start_date": (date.today() + timedelta(days=120)).replace(day=1).isoformat(),
+            "amount": 10,
+            "occurrences_count": 12,
+        },
+    )
+    assert response.status_code == 201
+    plan_id = response.json()["id"]
+    url = f"/api/v1/recurring-plans/{plan_id}"
+    first = await authenticated_client.get(url)
+    assert first.status_code == 200
+    original = first.json()
+    assert original["is_active"]
+
+    # An unexpired entry left by version 0.8.85 can still exist after deployment.
+    legacy_key = f"cache:recurring_plans:{plan_id}"
+    monkeypatch.setattr(
+        CacheService, "get", AsyncMock(side_effect=lambda key: original if str(key) == legacy_key else None)
+    )
+    assert (await authenticated_client.delete(url)).status_code == 204
+    disabled = await authenticated_client.get(url)
+    assert disabled.status_code == 200
+    assert disabled.json()["is_active"] is False
+    assert disabled.json()["next_generation_date"] is None
+
+    assert (await authenticated_client.put(url, json={"amount": 20})).status_code == 200
+    assert (await authenticated_client.post(f"{url}/activate")).status_code == 200
+    updated = await authenticated_client.get(url)
+    assert updated.status_code == 200
+    assert updated.json()["is_active"] is True
+    assert updated.json()["amount"] == 20
 
 
 @pytest.mark.asyncio
