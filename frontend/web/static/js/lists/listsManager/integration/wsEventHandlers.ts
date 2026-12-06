@@ -9,7 +9,8 @@
  */
 
 import { getState, updateState } from '../core/ListsState';
-import { updateItemsCache } from '../core/listOperations';
+import { updateItemsCache, reconcileItemById } from '../core/listOperations';
+import { upsertServerItem, removeServerItem, isItemTombstoned } from '../core/stateManager';
 import { renderCurrentView } from '../rendering/tableBuilder';
 import { updateFABVisibility, renderLandingView, renderShoppingListCards } from '../rendering/listRenderer';
 import { updateFABButtons } from '../features/searchFilter';
@@ -46,28 +47,25 @@ export function handleItemCreated(item: any): void {
     return;
   }
 
-  // Check if item already exists (avoid duplicates).
-  const existingIndex = state.currentItems.findIndex(i => i.id === item.id);
-
-  if (existingIndex !== -1) {
-    debugLog('[ListsManager] Replacing existing item with server item:', item.id);
-    const newItems = [...state.currentItems];
-    newItems[existingIndex] = { ...newItems[existingIndex], ...item };
-    updateState({ currentItems: newItems });
-
-    // Re-render and update UI silently (no toast — user already sees the item)
-    renderCurrentView();
-    updateFABVisibility();
-    updateFABButtons();
-    updateItemsCache();
+  // If this ID has a local deletion tombstone, verify authoritative server state via GET
+  // instead of blindly treating a potentially delayed item_created as a restore.
+  if (isItemTombstoned(item.id)) {
+    debugLog('[ListsManager] Received item_created for tombstoned ID, reconciling via GET:', item.id);
+    void reconcileItemById(item.id, 0, true);
     return;
   }
 
-  // Add to items array
-  updateState({
-    currentItems: [...state.currentItems, item]
-  });
-  debugLog('[ListsManager] Added item from WebSocket:', item.id);
+  // Check if item already exists (avoid duplicates).
+  const existed = state.currentItems.some(i => i.id === item.id);
+  const applied = upsertServerItem(item, { allowCreate: true });
+  if (!applied) {
+    return;
+  }
+
+  debugLog(
+    existed ? '[ListsManager] Replaced existing item with server item:' : '[ListsManager] Added item from WebSocket:',
+    item.id
+  );
 
   // Re-render and update UI
   renderCurrentView();
@@ -75,8 +73,9 @@ export function handleItemCreated(item: any): void {
   updateFABButtons();
   updateItemsCache();
 
-  // Show notification
-  showToast(`Добавлен товар: ${item.product_name}`, 'info');
+  if (!existed) {
+    showToast(`Добавлен товар: ${applied.product_name}`, 'info');
+  }
 }
 
 /**
@@ -100,18 +99,10 @@ export function handleItemUpdated(item: any): void {
     return;
   }
 
-  const index = state.currentItems.findIndex(i => i.id === item.id);
-  if (index === -1) {
-    debugLog('[ListsManager] Item not found for update:', item.id);
-    // Item doesn't exist locally - add it
-    handleItemCreated(item);
+  const applied = upsertServerItem(item, { allowCreate: false });
+  if (!applied) {
     return;
   }
-
-  // Update item in array
-  const newItems = [...state.currentItems];
-  newItems[index] = { ...newItems[index], ...item };
-  updateState({ currentItems: newItems });
   debugLog('[ListsManager] Updated item from WebSocket:', item.id);
 
   // Re-render and update UI
@@ -137,30 +128,19 @@ export function handleItemDeleted(itemId: number, shoppingListId: number): void 
 
   const state = getState();
 
-  // CRITICAL: Filter by current list to prevent cross-list item removal
+  // Record tombstone even if the deleted item belongs to an inactive list (prevents A->B->A late POST resurrection)
+  const removedItem = removeServerItem(itemId, shoppingListId);
+
+  // CRITICAL: Filter by current list for UI updates
   if (shoppingListId !== undefined && shoppingListId !== state.currentListId) {
-    debugLog('[ListsManager] Item from different list, ignoring removal:', shoppingListId, 'current:', state.currentListId);
+    debugLog('[ListsManager] Item from different list, recorded tombstone only:', shoppingListId, 'current:', state.currentListId);
     return;
   }
 
-  const index = state.currentItems.findIndex(i => i.id === itemId);
-  if (index === -1) {
+  if (!removedItem) {
     debugLog('[ListsManager] Item not found for removal:', itemId);
     return;
   }
-
-  const removedItem = state.currentItems[index];
-  const newItems = [...state.currentItems];
-  newItems.splice(index, 1);
-
-  // Also remove from selection if selected
-  const newSelection = new Set(state.selectedItemIds);
-  newSelection.delete(itemId);
-
-  updateState({
-    currentItems: newItems,
-    selectedItemIds: newSelection
-  });
   debugLog('[ListsManager] Removed item from WebSocket:', itemId);
 
   // Re-render and update UI
@@ -196,31 +176,9 @@ export function handleItemCompletedToggled(itemId: number, isCompleted: boolean,
     return;
   }
 
-  const item = state.currentItems.find(i => i.id === itemId);
-  if (!item) {
-    debugLog('[ListsManager] Item not found for toggle:', itemId);
-    return;
-  }
-
-  // Update status
-  const newItems = [...state.currentItems];
-  const index = newItems.findIndex(i => i.id === itemId);
-  if (index !== -1) {
-    newItems[index] = {
-      ...newItems[index],
-      is_completed: isCompleted,
-      completed_at: isCompleted ? new Date().toISOString() : undefined
-    };
-  }
-
-  updateState({ currentItems: newItems });
-  debugLog('[ListsManager] Toggled item from WebSocket:', itemId, isCompleted);
-
-  // Re-render and update UI
-  renderCurrentView();
-  updateFABButtons();
-  updateFABVisibility();
-  updateItemsCache();
+  // Unversioned completion event: do not blindly mutate local state; reconcile authoritative versioned row
+  debugLog('[ListsManager] Received unversioned item_completed WS event, reconciling:', itemId, isCompleted);
+  void reconcileItemById(itemId);
 }
 
 /**

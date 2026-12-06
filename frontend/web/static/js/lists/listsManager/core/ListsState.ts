@@ -37,6 +37,8 @@ export interface ShoppingItem {
   store_id: number | null;
   product_group_id: number | null;
   notes: string | null;
+  version?: number;
+  pendingSync?: boolean;
   created_at?: string;
   updated_at?: string;
 }

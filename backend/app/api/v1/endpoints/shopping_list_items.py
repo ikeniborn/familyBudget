@@ -17,11 +17,15 @@ Endpoints:
 """
 
 import asyncio
+import hashlib
+import json
 import logging
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func
+from fastapi.responses import JSONResponse
+from sqlalchemy import func, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -183,8 +187,8 @@ async def list_shopping_list_items(
     if product_group_id is not None:
         query = query.where(ShoppingListItem.product_group_id == product_group_id)
 
-    # Order by created_at ASC (order added)
-    query = query.order_by(ShoppingListItem.created_at.asc())
+    # Order by created_at ASC, id ASC for deterministic pagination
+    query = query.order_by(ShoppingListItem.created_at.asc(), ShoppingListItem.id.asc())
 
     # Execute query with pagination
     query = query.limit(limit).offset(offset)
@@ -192,7 +196,7 @@ async def list_shopping_list_items(
     items = result.scalars().all()
 
     # Count total (without pagination, exclude soft-deleted)
-    count_query = select(ShoppingListItem).where(
+    count_query = select(func.count()).select_from(ShoppingListItem).where(
         ShoppingListItem.shopping_list_id == shopping_list_id,
         ShoppingListItem.deleted_at.is_(None),
     )
@@ -206,7 +210,7 @@ async def list_shopping_list_items(
         )
 
     count_result = await session.execute(count_query)
-    total = len(count_result.all())
+    total = int(count_result.scalar_one())
 
     response_items = [ShoppingListItemResponse.model_validate(item) for item in items]
 
@@ -216,6 +220,23 @@ async def list_shopping_list_items(
         limit=limit,
         offset=offset,
     )
+
+
+def _compute_create_fingerprint(item_data: ShoppingListItemCreate) -> str:
+    """Compute deterministic SHA-256 fingerprint of a validated create payload."""
+    canonical = {
+        "shopping_list_id": item_data.shopping_list_id,
+        "store_id": item_data.store_id,
+        "product_group_id": item_data.product_group_id,
+        "product_name": item_data.product_name,
+        "quantity": str(item_data.quantity.normalize()) if item_data.quantity is not None else None,
+        "unit": item_data.unit,
+        "comment": item_data.comment,
+        "position": item_data.position,
+        "is_completed": item_data.is_completed,
+    }
+    raw = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 @router.post(
@@ -234,28 +255,28 @@ async def create_shopping_list_item(
     Create a new shopping list item.
 
     Shared references architecture: Any authenticated user can create items.
-
-    **Required fields:**
-    - shopping_list_id: Which list to add item to
-    - store_id: Which store to buy at
-    - product_group_id: Product category
-    - product_name: Product name
-
-    **Optional fields:**
-    - quantity: Amount to buy (Decimal)
-    - unit: Unit of measurement (e.g., "kg", "pcs", "l")
-    - comment: Additional notes
+    Supports optional `client_operation_id` UUID for idempotent retry safety.
     """
+    # Capture creator_id before commit/rollback to avoid MissingGreenlet on expired ORM instance
+    creator_id = current_user.id
+
     # Log before creation
     logger.info(
-        f"[ITEM_CREATE] Creating item: user_id={current_user.id}, "
+        f"[ITEM_CREATE] Creating item: user_id={creator_id}, "
         f"list_id={item_data.shopping_list_id}, product='{item_data.product_name}', "
-        f"store_id={item_data.store_id}, quantity={item_data.quantity}"
+        f"store_id={item_data.store_id}, quantity={item_data.quantity}, "
+        f"client_operation_id={item_data.client_operation_id}"
+    )
+
+    fingerprint = (
+        _compute_create_fingerprint(item_data)
+        if item_data.client_operation_id is not None
+        else None
     )
 
     # Create shopping list item
     item = ShoppingListItem(
-        creator_id=current_user.id,  # Audit trail
+        creator_id=creator_id,  # Audit trail
         shopping_list_id=item_data.shopping_list_id,
         store_id=item_data.store_id,
         product_group_id=item_data.product_group_id,
@@ -263,10 +284,62 @@ async def create_shopping_list_item(
         quantity=item_data.quantity,
         unit=item_data.unit,
         comment=item_data.comment,
+        position=item_data.position,
+        is_completed=item_data.is_completed,
+        client_operation_id=item_data.client_operation_id,
+        create_fingerprint=fingerprint,
     )
 
     session.add(item)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        if item_data.client_operation_id is None:
+            raise
+
+        # Resolve committed row for (creator_id, client_operation_id), including soft-deleted
+        existing_result = await session.execute(
+            select(ShoppingListItem).where(
+                ShoppingListItem.creator_id == creator_id,
+                ShoppingListItem.client_operation_id == item_data.client_operation_id,
+            )
+        )
+        existing = existing_result.scalar_one_or_none()
+        if existing is None:
+            # IntegrityError was caused by a different constraint (e.g., FK violation)
+            raise
+
+        if existing.create_fingerprint != fingerprint:
+            return JSONResponse(
+                status_code=status.HTTP_409_CONFLICT,
+                content={
+                    "detail": {
+                        "code": "idempotency_payload_mismatch",
+                        "message": "Operation key was already used with a different payload",
+                    }
+                },
+            )
+
+        if existing.deleted_at is not None:
+            return JSONResponse(
+                status_code=status.HTTP_409_CONFLICT,
+                content={
+                    "detail": {
+                        "code": "item_deleted",
+                        "message": "Original item was already deleted",
+                        "item_id": existing.id,
+                    }
+                },
+            )
+
+        logger.info(
+            "[ITEM_CREATE] Idempotent replay resolved: item_id=%s, client_operation_id=%s",
+            existing.id,
+            item_data.client_operation_id,
+        )
+        return ShoppingListItemResponse.model_validate(existing)
+
     await session.refresh(item)
 
     # Warn if non-integer quantity detected (legacy data or bypassed frontend validation)
@@ -558,7 +631,7 @@ async def check_duplicate_item(
             ShoppingListItem.store_id == store_id,
             func.lower(ShoppingListItem.product_name)
             == func.lower(product_name),
-            not ShoppingListItem.is_completed,
+            ShoppingListItem.is_completed == False,  # noqa: E712
             ShoppingListItem.deleted_at.is_(None),
         )
         .limit(1)
@@ -656,6 +729,19 @@ async def update_shopping_list_item(
 
     # Get update dict
     update_dict = update_data.model_dump(exclude_unset=True)
+    expected_version = update_dict.pop("expected_version", None)
+
+    if expected_version is not None and item.version != expected_version:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "detail": {
+                    "code": "version_conflict",
+                    "message": "Item was modified by another request",
+                    "item": ShoppingListItemResponse.model_validate(item).model_dump(mode="json"),
+                }
+            },
+        )
 
     # Check if anything changed
     changed, changed_fields = has_changes(item, update_dict)
@@ -666,7 +752,7 @@ async def update_shopping_list_item(
     # Log before update
     logger.info(
         f"[ITEM_UPDATE] Updating item: item_id={item_id}, user_id={current_user.id}, "
-        f"changes={update_dict}"
+        f"expected_version={expected_version}, changes={update_dict}"
     )
 
     # Track if is_completed changed to True
@@ -676,24 +762,53 @@ async def update_shopping_list_item(
         and not item.is_completed
     )
 
-    # Update item (simple UPDATE, no SCD Type 2)
-    for key, value in update_dict.items():
-        setattr(item, key, value)
-
-    # Increment version for optimistic locking
-    item.version += 1
-
-    # Set completed_at when marking as completed
+    now = datetime.utcnow()
+    values: dict = {
+        **update_dict,
+        "version": ShoppingListItem.version + 1,
+        "last_modified_by": current_user.id,
+        "updated_at": now,
+    }
     if is_completing:
-        item.completed_at = datetime.utcnow()
+        values["completed_at"] = now
 
-    # Track who made the change
-    item.last_modified_by = current_user.id
+    stmt = (
+        update(ShoppingListItem)
+        .where(
+            ShoppingListItem.id == item_id,
+            ShoppingListItem.deleted_at.is_(None),
+        )
+        .values(**values)
+    )
+    if expected_version is not None:
+        stmt = stmt.where(ShoppingListItem.version == expected_version)
 
-    # Update timestamp
-    item.updated_at = datetime.utcnow()
+    update_result = await session.execute(stmt)
+    if update_result.rowcount == 0:
+        await session.rollback()
+        fresh_result = await session.execute(
+            select(ShoppingListItem).where(
+                ShoppingListItem.id == item_id,
+                ShoppingListItem.deleted_at.is_(None),
+            )
+        )
+        fresh_item = fresh_result.scalar_one_or_none()
+        if not fresh_item:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Shopping list item {item_id} not found",
+            )
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "detail": {
+                    "code": "version_conflict",
+                    "message": "Item was modified by another request",
+                    "item": ShoppingListItemResponse.model_validate(fresh_item).model_dump(mode="json"),
+                }
+            },
+        )
 
-    session.add(item)
     await session.commit()
     await session.refresh(item)
 
@@ -876,28 +991,20 @@ async def batch_complete_items(
             detail="item_ids list cannot be empty",
         )
 
-    # First, get shopping_list_ids for SSE broadcast
-    items_query = select(ShoppingListItem).where(
-        ShoppingListItem.id.in_(request.item_ids),
-        ShoppingListItem.deleted_at.is_(None),
-    )
-    items_result = await session.execute(items_query)
-    items = items_result.scalars().all()
-
-    # Group items by shopping_list_id for broadcast
-    items_by_list: dict[int, list[int]] = {}
-    for item in items:
-        if item.shopping_list_id not in items_by_list:
-            items_by_list[item.shopping_list_id] = []
-        items_by_list[item.shopping_list_id].append(item.id)
-
-    # Batch complete using service (with version increment, completed_at)
-    count = await shopping_list_item_service.batch_complete_items(
+    # Atomically batch complete using service (returns only rows that actually changed)
+    updated_rows = await shopping_list_item_service.batch_complete_items_with_ids(
         session=session,
         item_ids=request.item_ids,
         is_completed=request.is_completed,
         user_id=current_user.id,
     )
+    count = len(updated_rows)
+
+    items_by_list: dict[int, list[int]] = {}
+    for updated_item_id, updated_list_id in updated_rows:
+        if updated_list_id not in items_by_list:
+            items_by_list[updated_list_id] = []
+        items_by_list[updated_list_id].append(updated_item_id)
 
     logger.info(
         f"Batch {'completed' if request.is_completed else 'uncompleted'} "
@@ -924,6 +1031,7 @@ async def batch_complete_items(
     return {
         "message": f"Marked {count} items as {'completed' if request.is_completed else 'incomplete'}",
         "count": count,
+        "updated_count": count,
     }
 
 
@@ -1001,4 +1109,8 @@ async def batch_delete_items(
     for list_id in items_by_list.keys():
         await _broadcast_list_stats_update(session, list_id)
 
-    return {"message": f"Deleted {count} items", "count": count}
+    return {
+        "message": f"Deleted {count} items",
+        "count": count,
+        "deleted_count": count,
+    }

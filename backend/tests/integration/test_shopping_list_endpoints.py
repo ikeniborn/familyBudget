@@ -378,3 +378,131 @@ async def test_unauthenticated_access(client: AsyncClient):
     """Test that unauthenticated requests are rejected."""
     response = await client.get("/api/v1/shopping-lists")
     assert response.status_code == 401
+
+
+# ============================================================================
+# Network Retry & Concurrency Tests (Idempotency + Conditional PUT)
+# ============================================================================
+
+
+async def test_create_item_idempotent_replay_returns_same_item(
+    auth_client: AsyncClient,
+    test_shopping_list,
+    test_store,
+    test_product_group_root,
+):
+    """Replaying POST with the same client_operation_id and payload returns the same item."""
+    from uuid import uuid4
+
+    op_id = str(uuid4())
+    payload = {
+        "shopping_list_id": test_shopping_list.id,
+        "store_id": test_store.id,
+        "product_group_id": test_product_group_root.id,
+        "product_name": "Idempotent Milk",
+        "quantity": 2,
+        "unit": "l",
+        "client_operation_id": op_id,
+    }
+
+    r1 = await auth_client.post("/api/v1/shopping-list-items", json=payload)
+    assert r1.status_code == 201
+    item1 = r1.json()
+
+    r2 = await auth_client.post("/api/v1/shopping-list-items", json=payload)
+    assert r2.status_code == 201
+    item2 = r2.json()
+    assert item2["id"] == item1["id"]
+    assert item2["version"] == item1["version"]
+
+
+async def test_create_item_idempotent_payload_mismatch_returns_409(
+    auth_client: AsyncClient,
+    test_shopping_list,
+    test_store,
+    test_product_group_root,
+):
+    """Reusing client_operation_id with a different payload returns 409."""
+    from uuid import uuid4
+
+    op_id = str(uuid4())
+    base_payload = {
+        "shopping_list_id": test_shopping_list.id,
+        "store_id": test_store.id,
+        "product_group_id": test_product_group_root.id,
+        "product_name": "Bread",
+        "client_operation_id": op_id,
+    }
+
+    r1 = await auth_client.post("/api/v1/shopping-list-items", json=base_payload)
+    assert r1.status_code == 201
+
+    r2 = await auth_client.post(
+        "/api/v1/shopping-list-items",
+        json={**base_payload, "product_name": "Different Bread"},
+    )
+    assert r2.status_code == 409
+    assert r2.json()["detail"]["code"] == "idempotency_payload_mismatch"
+
+
+async def test_create_item_idempotent_replay_after_soft_delete_returns_409(
+    auth_client: AsyncClient,
+    test_shopping_list,
+    test_store,
+    test_product_group_root,
+):
+    """Replaying POST after the original item was soft-deleted returns 409 and preserves deletion."""
+    from uuid import uuid4
+
+    op_id = str(uuid4())
+    payload = {
+        "shopping_list_id": test_shopping_list.id,
+        "store_id": test_store.id,
+        "product_group_id": test_product_group_root.id,
+        "product_name": "Deleted Butter",
+        "client_operation_id": op_id,
+    }
+
+    r1 = await auth_client.post("/api/v1/shopping-list-items", json=payload)
+    assert r1.status_code == 201
+    item_id = r1.json()["id"]
+
+    del_r = await auth_client.delete(f"/api/v1/shopping-list-items/{item_id}")
+    assert del_r.status_code == 204
+
+    r2 = await auth_client.post("/api/v1/shopping-list-items", json=payload)
+    assert r2.status_code == 409
+    assert r2.json()["detail"]["code"] == "item_deleted"
+
+    get_r = await auth_client.get(f"/api/v1/shopping-list-items/{item_id}")
+    assert get_r.status_code == 404
+
+
+async def test_update_item_expected_version_cas(
+    auth_client: AsyncClient,
+    test_shopping_list_item,
+):
+    """Conditional PUT succeeds with matching expected_version and returns 409 with authoritative item on stale version."""
+    item_id = test_shopping_list_item.id
+    initial_version = test_shopping_list_item.version
+
+    r1 = await auth_client.put(
+        f"/api/v1/shopping-list-items/{item_id}",
+        json={"is_completed": True, "expected_version": initial_version},
+    )
+    assert r1.status_code == 200
+    updated = r1.json()
+    assert updated["is_completed"] is True
+    assert updated["version"] == initial_version + 1
+
+    # Stale expected_version must fail with 409 and include authoritative item
+    r2 = await auth_client.put(
+        f"/api/v1/shopping-list-items/{item_id}",
+        json={"is_completed": False, "expected_version": initial_version},
+    )
+    assert r2.status_code == 409
+    detail = r2.json()["detail"]
+    assert detail["code"] == "version_conflict"
+    assert detail["item"]["id"] == item_id
+    assert detail["item"]["version"] == initial_version + 1
+    assert detail["item"]["is_completed"] is True
