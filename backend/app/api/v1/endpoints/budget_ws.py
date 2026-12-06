@@ -864,7 +864,8 @@ SAFE_TRANSFER_FIELDS = {
 
 SAFE_ITEM_FIELDS = {
     "id", "shopping_list_id", "product_name", "quantity", "unit",
-    "is_completed", "store_id", "product_group_id", "sort_order",
+    "comment", "is_completed", "completed_at", "store_id", "product_group_id",
+    "sort_order", "version", "updated_at",
 }
 
 SAFE_SHOPPING_LIST_FIELDS = {

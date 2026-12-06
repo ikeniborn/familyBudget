@@ -6,6 +6,7 @@ Shopping list items are the lines in Header+Lines pattern (header is ShoppingLis
 """
 from datetime import datetime
 from decimal import Decimal
+from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -85,6 +86,27 @@ class ShoppingListItemCreate(BaseModel):
         description="Completion flag (True = marked as bought, False = still needed)",
         examples=[False]
     )
+
+    client_operation_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Optional client-generated UUID key for idempotent creation",
+        examples=["550e8400-e29b-41d4-a716-446655440000", None]
+    )
+
+    @field_validator("client_operation_id")
+    @classmethod
+    def validate_client_operation_id(cls, v: str | None) -> str | None:
+        """Validate client_operation_id is a valid UUID when provided."""
+        if v is None:
+            return None
+        trimmed = v.strip()
+        if not trimmed:
+            return None
+        try:
+            return str(UUID(trimmed))
+        except ValueError as exc:
+            raise ValueError("client_operation_id must be a valid UUID") from exc
 
     @field_validator("product_name")
     @classmethod
@@ -167,6 +189,13 @@ class ShoppingListItemUpdate(BaseModel):
         default=None,
         description="Completion flag",
         examples=[True]
+    )
+
+    expected_version: int | None = Field(
+        default=None,
+        ge=1,
+        description="Optional optimistic locking precondition (expected current version)",
+        examples=[1, 2, None]
     )
 
     @field_validator("product_name")

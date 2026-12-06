@@ -9,7 +9,7 @@
  */
 
 import { getState, updateState, type ShoppingList } from '../core/ListsState';
-import { deleteItem, createItem, updateItem } from '../core/listOperations';
+import { deleteItem, createItem, updateItem, ApiHttpError } from '../core/listOperations';
 import { renderDetailView, renderLandingView } from '../rendering/listRenderer';
 import { loadShoppingLists } from '../core/stateManager';
 import { setupProductAutocomplete, hideProductSuggestions } from '../features/autocomplete';
@@ -164,7 +164,13 @@ function ensureItemModalCloseCleanup(): void {
   const modal = document.getElementById('item-modal') as HTMLDialogElement | null;
   if (modal && !(modal as any).__closeCleanupAttached) {
     modal.addEventListener('close', () => {
+      // Guard against queued native `close` firing after the dialog was already reopened
+      if (modal.open) {
+        return;
+      }
       // Cleanup on ALL close paths (Esc / backdrop / native dialog.close())
+      modalSessionId += 1;
+      resetItemFormSaveState();
       dropdownZIndexManager.reset();
       hideProductSuggestions();
     });
@@ -172,10 +178,41 @@ function ensureItemModalCloseCleanup(): void {
   }
 }
 
+// In-flight submit guard, modal session counter, and idempotency key for Add Item modal
+let isSavingItem = false;
+let modalSessionId = 0;
+let pendingCreateOp: { key: string; fingerprint: string; ambiguous: boolean } | null = null;
+
+function generateOperationUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+function resetPendingCreateOp(): void {
+  pendingCreateOp = null;
+}
+
+function resetItemFormSaveState(): void {
+  resetPendingCreateOp();
+  isSavingItem = false;
+  const submitBtn = document.querySelector('#item-form button[type="submit"]') as HTMLButtonElement | null;
+  if (submitBtn) {
+    submitBtn.disabled = false;
+  }
+}
+
 /**
  * Open add item modal
  */
 export function openAddItemModal(): void {
+  modalSessionId += 1;
+  resetItemFormSaveState();
   const modal = document.getElementById('item-modal') as HTMLDialogElement | null;
   ensureItemModalCloseCleanup();
   const form = document.getElementById('item-form') as HTMLFormElement | null;
@@ -239,6 +276,8 @@ export function openAddItemModal(): void {
  * Open edit item modal
  */
 export function openEditItemModal(itemId: number): void {
+  modalSessionId += 1;
+  resetItemFormSaveState();
   const state = getState();
   const item = state.currentItems.find((i: any) => i.id === itemId);
   if (!item) {
@@ -297,6 +336,8 @@ export function openEditItemModal(itemId: number): void {
  * where items remain shifted (translateX) after modal closes.
  */
 export function closeItemModal(): void {
+  modalSessionId += 1;
+  resetItemFormSaveState();
   // Reset dropdown z-index state to ensure clean state on modal close
   dropdownZIndexManager.reset();
 
@@ -402,6 +443,12 @@ export async function handleDeleteFromModal(): Promise<void> {
 export async function handleSaveItem(event: Event): Promise<void> {
   event.preventDefault();
 
+  // Guard against double-click or repeated Enter while a request is in flight
+  if (isSavingItem) {
+    debugLog('[ITEM_SAVE] Save already in flight, ignoring duplicate submit');
+    return;
+  }
+
   const form = event.target as HTMLFormElement;
   const formData = new FormData(form);
 
@@ -431,11 +478,39 @@ export async function handleSaveItem(event: Event): Promise<void> {
   const data: any = {
     store_id: parseInt(storeId, 10),
     product_group_id: parseInt(productGroupId, 10),
-    product_name: productName,
+    product_name: productName.trim(),
     quantity: quantityStr ? parseFloat(quantityStr) : null,
     unit: unit || null,
     comment: comment || null
   };
+
+  if (!isEdit) {
+    const fingerprint = JSON.stringify({
+      list_id: getState().currentListId,
+      store_id: data.store_id,
+      product_group_id: data.product_group_id,
+      product_name: data.product_name,
+      quantity: data.quantity,
+      unit: data.unit,
+      comment: data.comment,
+    });
+    if (pendingCreateOp?.ambiguous && pendingCreateOp.fingerprint !== fingerprint) {
+      showToast(
+        'Предыдущее добавление не подтверждено — повторите с прежними данными или закройте форму, чтобы избежать дубликата',
+        'warning'
+      );
+      return;
+    }
+    if (!pendingCreateOp || pendingCreateOp.fingerprint !== fingerprint) {
+      pendingCreateOp = { key: generateOperationUuid(), fingerprint, ambiguous: false };
+    }
+    data.client_operation_id = pendingCreateOp.key;
+  }
+
+  const submitSessionId = modalSessionId;
+  const submitBtn = form.querySelector('button[type="submit"]') as HTMLButtonElement | null;
+  isSavingItem = true;
+  if (submitBtn) submitBtn.disabled = true;
 
   debugLog('[ITEM_SAVE] Starting save', {
     isEdit,
@@ -445,23 +520,39 @@ export async function handleSaveItem(event: Event): Promise<void> {
 
   try {
     if (isEdit) {
-      // Update existing item
+      // Update existing item (createItem/updateItem emit a single outcome toast)
       await updateItem(parseInt(itemId as string, 10), data);
-      showToast('Товар обновлён', 'success');
     } else {
-      // Create new item
+      // Create new item with idempotency key
       await createItem(data);
-      showToast('Товар добавлен', 'success');
+      if (submitSessionId === modalSessionId) {
+        resetPendingCreateOp();
+      }
     }
 
-    // Close modal on success
-    closeItemModal();
+    // Close modal only if it still belongs to the same form session
+    if (submitSessionId === modalSessionId) {
+      closeItemModal();
+    }
 
     debugLog('[ITEM_SAVE] Save successful', { isEdit, itemId });
 
   } catch (error) {
     console.error('[ITEM_SAVE] Error:', error);
-    showToast('Ошибка сохранения товара', 'error');
+    if (submitSessionId === modalSessionId) {
+      if (error instanceof ApiHttpError && error.status === 409 && error.detail?.code === 'item_deleted') {
+        resetPendingCreateOp();
+        closeItemModal();
+      } else if (!isEdit && pendingCreateOp && !(error instanceof ApiHttpError && error.status < 500 && error.status !== 408)) {
+        // Mark as ambiguous so editing fields cannot silently mint a second key and duplicate the row
+        pendingCreateOp.ambiguous = true;
+      }
+    }
+  } finally {
+    if (submitSessionId === modalSessionId) {
+      isSavingItem = false;
+      if (submitBtn) submitBtn.disabled = false;
+    }
   }
 }
 

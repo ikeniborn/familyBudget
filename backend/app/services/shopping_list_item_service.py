@@ -16,10 +16,56 @@ Key Functions:
 """
 from datetime import datetime
 
+from sqlalchemy import case, update
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from backend.app.models.shopping_list_item import ShoppingListItem
+
+
+async def batch_complete_items_with_ids(
+    session: AsyncSession,
+    item_ids: list[int],
+    is_completed: bool = True,
+    user_id: int | None = None,
+) -> list[tuple[int, int]]:
+    """
+    Atomically mark multiple shopping list items as completed (or uncompleted).
+    Increments `version` atomically in SQL so concurrent PUTs cannot collide.
+
+    Returns list of (item_id, shopping_list_id) for rows that actually changed.
+    """
+    if not item_ids:
+        return []
+
+    now = datetime.utcnow()
+    values: dict = {
+        "is_completed": is_completed,
+        "version": ShoppingListItem.version + 1,
+        "updated_at": now,
+    }
+    if is_completed:
+        values["completed_at"] = case(
+            (ShoppingListItem.completed_at.is_(None), now),
+            else_=ShoppingListItem.completed_at,
+        )
+    if user_id:
+        values["last_modified_by"] = user_id
+
+    stmt = (
+        update(ShoppingListItem)
+        .where(
+            ShoppingListItem.id.in_(item_ids),
+            ShoppingListItem.deleted_at.is_(None),
+            ShoppingListItem.is_completed != is_completed,
+        )
+        .values(**values)
+        .returning(ShoppingListItem.id, ShoppingListItem.shopping_list_id)
+    )
+    result = await session.execute(stmt)
+    updated_rows = [(int(row[0]), int(row[1])) for row in result.all()]
+    await session.commit()
+    return updated_rows
 
 
 async def batch_complete_items(
@@ -28,74 +74,14 @@ async def batch_complete_items(
     is_completed: bool = True,
     user_id: int | None = None,
 ) -> int:
-    """
-    Mark multiple shopping list items as completed (or uncompleted).
-
-    Batch operation for efficiency.
-
-    Args:
-        session: AsyncSession for database operations
-        item_ids: List of ShoppingListItem IDs to update
-        is_completed: True to mark as completed, False to unmark
-        user_id: Optional user ID for audit (last_modified_by)
-
-    Returns:
-        Number of items updated
-
-    Example:
-        >>> # Mark items 1, 2, 3 as completed
-        >>> count = await batch_complete_items(
-        ...     session=session,
-        ...     item_ids=[1, 2, 3],
-        ...     is_completed=True,
-        ...     user_id=123
-        ... )
-        >>> print(f"Marked {count} items as completed")
-
-    Notes:
-        - SHARED model: Any user can complete any item
-        - Increments version for optimistic locking
-        - Sets completed_at when marking as completed
-        - Excludes soft-deleted items (deleted_at IS NULL)
-        - Returns 0 if no items found
-    """
-    if not item_ids:
-        return 0
-
-    # Get active items (exclude soft-deleted)
-    statement = select(ShoppingListItem).where(
-        ShoppingListItem.id.in_(item_ids),
-        ShoppingListItem.deleted_at.is_(None),
+    """Mark multiple shopping list items as completed (or uncompleted). Returns updated count."""
+    updated_rows = await batch_complete_items_with_ids(
+        session=session,
+        item_ids=item_ids,
+        is_completed=is_completed,
+        user_id=user_id,
     )
-    result = await session.execute(statement)
-    items = result.scalars().all()
-
-    # Update each item
-    now = datetime.utcnow()
-    count = 0
-    for item in items:
-        # Skip if no change needed
-        if item.is_completed == is_completed:
-            continue
-
-        item.is_completed = is_completed
-        item.version += 1
-        item.updated_at = now
-
-        # Set completed_at when marking as completed
-        if is_completed and not item.completed_at:
-            item.completed_at = now
-
-        # Audit trail
-        if user_id:
-            item.last_modified_by = user_id
-
-        session.add(item)
-        count += 1
-
-    await session.commit()
-
-    return count
+    return len(updated_rows)
 
 
 async def batch_delete_items(
@@ -131,32 +117,27 @@ async def batch_delete_items(
     if not item_ids:
         return 0
 
-    # Get active items (exclude already soft-deleted)
-    statement = select(ShoppingListItem).where(
-        ShoppingListItem.id.in_(item_ids),
-        ShoppingListItem.deleted_at.is_(None),
-    )
-    result = await session.execute(statement)
-    items = result.scalars().all()
-
-    # Soft-delete each item
     now = datetime.utcnow()
-    count = 0
-    for item in items:
-        item.deleted_at = now
-        item.version += 1
-        item.updated_at = now
+    values: dict = {
+        "deleted_at": now,
+        "version": ShoppingListItem.version + 1,
+        "updated_at": now,
+    }
+    if user_id:
+        values["last_modified_by"] = user_id
 
-        # Audit trail
-        if user_id:
-            item.last_modified_by = user_id
-
-        session.add(item)
-        count += 1
-
+    stmt = (
+        update(ShoppingListItem)
+        .where(
+            ShoppingListItem.id.in_(item_ids),
+            ShoppingListItem.deleted_at.is_(None),
+        )
+        .values(**values)
+    )
+    result = await session.execute(stmt)
     await session.commit()
 
-    return count
+    return int(result.rowcount or 0)
 
 
 async def restore_item(
