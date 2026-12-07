@@ -357,6 +357,14 @@ self.addEventListener('fetch', (event) => {
     return; // Пропустить без обработки - fetch пойдет напрямую к серверу
   }
 
+  // Bypass cache for shopping-list-items API (collection & detail reads used for reconciliation)
+  if (
+    url.pathname === '/api/v1/shopping-list-items' ||
+    url.pathname.startsWith('/api/v1/shopping-list-items/')
+  ) {
+    return;
+  }
+
   // Стратегия 1: API endpoints - Network First (всегда актуальные данные)
   if (url.pathname.startsWith('/api/')) {
     event.respondWith(

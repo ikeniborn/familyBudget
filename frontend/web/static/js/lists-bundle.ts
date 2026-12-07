@@ -72,6 +72,7 @@ import {
   handleItemCreated,
   handleItemUpdated,
   handleItemDeleted,
+  handleItemCompletedToggled,
   handleShoppingListUpdated,
 
   // Cross-bundle state access (aiListAssist)
@@ -250,6 +251,7 @@ try {
         addItemToUI: handleItemCreated,
         updateItemInUI: handleItemUpdated,
         removeItemFromUI: handleItemDeleted,
+        toggleItemCompletedInUI: handleItemCompletedToggled,
         // Shopping list update handler (v11.5.x - stats refresh on item add/delete)
         handleShoppingListUpdated,
         // AI list assist (separate IIFE bundle) needs the open list and a

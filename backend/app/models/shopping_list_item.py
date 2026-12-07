@@ -165,6 +165,20 @@ class ShoppingListItem(SQLModel, table=True):
         description="Optimistic locking version (incremented on each update)"
     )
 
+    # Idempotent create tracking (nullable for legacy/AI keyless creates)
+    client_operation_id: str | None = Field(
+        default=None,
+        max_length=64,
+        nullable=True,
+        description="Optional client-generated UUID idempotency key for create"
+    )
+    create_fingerprint: str | None = Field(
+        default=None,
+        max_length=64,
+        nullable=True,
+        description="SHA-256 fingerprint of validated create payload for replay verification"
+    )
+
     # Soft delete
     deleted_at: datetime | None = Field(
         default=None,
