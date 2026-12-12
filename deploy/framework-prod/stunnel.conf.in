@@ -1,0 +1,14 @@
+foreground = yes
+pid =
+syslog = no
+
+[familybudget-prod]
+accept = @FRAMEWORK_IP@:@TLS_PORT@
+connect = 127.0.0.1:@BACKEND_PORT@
+cert = /run/credentials/familybudget-prod-ingress.service/fb-server.pem
+key = /run/credentials/familybudget-prod-ingress.service/fb-server.key
+CAfile = /run/credentials/familybudget-prod-ingress.service/fb-client.pem
+requireCert = yes
+verifyPeer = yes
+sslVersionMin = TLSv1.2
+TIMEOUTidle = 86400

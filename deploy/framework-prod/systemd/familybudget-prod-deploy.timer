@@ -1,0 +1,9 @@
+[Unit]
+Description=Check FamilyBudget production decisions every five minutes
+
+[Timer]
+OnCalendar=*-*-* *:02/5:00
+Unit=familybudget-prod-deploy.service
+
+[Install]
+WantedBy=timers.target

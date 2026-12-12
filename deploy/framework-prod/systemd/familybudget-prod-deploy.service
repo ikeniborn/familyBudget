@@ -1,0 +1,13 @@
+[Unit]
+Description=Apply an authorized FamilyBudget production release
+After=docker.service network-online.target familybudget-prod-resume.service
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/familybudget-prod
+UMask=0077
+Environment=GIT_TERMINAL_PROMPT=0
+ExecStart=/usr/bin/python3 -B bin/deploy.py --poll
+TimeoutStartSec=45min

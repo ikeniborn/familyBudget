@@ -1,0 +1,15 @@
+[Unit]
+Description=Resume a committed FamilyBudget production release after reboot
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/familybudget-prod
+UMask=0077
+ExecStart=/usr/bin/python3 -B bin/deploy.py --resume
+TimeoutStartSec=12min
+
+[Install]
+WantedBy=multi-user.target

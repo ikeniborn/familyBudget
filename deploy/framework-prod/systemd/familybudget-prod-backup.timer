@@ -1,0 +1,10 @@
+[Unit]
+Description=FamilyBudget daily backups in the original cloud timezone
+
+[Timer]
+OnCalendar=*-*-* 02:00:00 Europe/Amsterdam
+Persistent=true
+Unit=familybudget-prod-backup.service
+
+[Install]
+WantedBy=timers.target

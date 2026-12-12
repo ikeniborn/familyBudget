@@ -1,0 +1,11 @@
+[Unit]
+Description=Verify FamilyBudget production backups on Framework and Mini PC
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/familybudget-prod
+UMask=0077
+ExecStart=/usr/bin/python3 -B bin/backup.py daily
+TimeoutStartSec=30min

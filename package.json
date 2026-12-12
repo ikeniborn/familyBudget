@@ -1,6 +1,6 @@
 {
   "name": "family-budget",
-  "version": "0.8.87",
+  "version": "0.8.88",
   "description": "Family Budget - Telegram-based personal finance management system",
   "main": "index.js",
   "scripts": {
