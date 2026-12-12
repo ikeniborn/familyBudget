@@ -1,24 +1,24 @@
 {
   "backend": {
-    "version": "0.8.87",
-    "hash": "ee6fed59",
-    "lastModified": "2026-12-07T04:32:04Z",
+    "version": "0.8.89",
+    "hash": "c7adb7de",
+    "lastModified": "2026-12-12T18:27:08Z",
     "paths": [
       "backend/",
       "frontend/",
       "package.json",
       "package-lock.json"
     ],
-    "digest": "sha256:2b70de5a92c4760ec0c85df69e4a5b72855357714c908ef6fd17e1a80d444702"
+    "digest": "sha256:91bca0ba73d41e838a49f6624e43a2674b5d012ad92745efd17b0d596ffa1ff4"
   },
   "bot": {
-    "version": "0.8.33",
-    "hash": "fbffef68",
-    "lastModified": "2026-09-15T12:10:52Z",
+    "version": "0.8.89",
+    "hash": "c7adb7de",
+    "lastModified": "2026-12-12T18:27:08Z",
     "paths": [
       "bot/"
     ],
-    "digest": "sha256:f58c024ac2efd46bff8af872b8601d334f959df9eb22a0cc95aa05bcc663423d"
+    "digest": "sha256:338ebff8829ca1ba23ac514a1900640f2e9af018aa9211e5b831d25ac583ca08"
   },
   "redis": {
     "version": "0.7.10",
