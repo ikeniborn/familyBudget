@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -54,13 +55,56 @@ class LabTests(unittest.TestCase):
     def test_pr_exercises_and_scans_the_new_bot_image(self):
         config = yaml.load((ROOT / ".github/workflows/pr-checks.yml").read_text(), Loader=yaml.BaseLoader)
         steps = config["jobs"]["publication-isolation"]["steps"]
-        commands = "\n".join(step.get("run", "") for step in steps)
-        for required in ("docker build -f bot/Dockerfile -t familybudget-bot:pr",
-                         "docker run --rm --network none familybudget-bot:pr /app/healthcheck.py",
-                         'docker save -o "$RUNNER_TEMP/bot.tar" familybudget-bot:pr',
+        commands, = (step["run"] for step in steps if "framework_lab.py" in step.get("run", ""))
+        start = 0
+        for required in ("docker build -f bot/Dockerfile -t familybudget-bot:pr .",
+                         "bot_id=$(docker image inspect -f '{{.Id}}' familybudget-bot:pr)",
+                         'docker save -o "$RUNNER_TEMP/bot.tar" "$bot_id"',
                          "--input /bot.tar", "--ignorefile /root/.trivyignore",
-                         "--severity HIGH,CRITICAL --exit-code 1"):
-            self.assertIn(required, commands)
+                         "--severity HIGH,CRITICAL --exit-code 1",
+                         'docker run --rm --pull never --network none "$bot_id" /app/healthcheck.py',
+                         'python3 tests/deployment/framework_lab.py --bot-image-id "$bot_id"'):
+            self.assertIn(required, commands[start:])
+            start = commands.index(required, start) + len(required)
+
+    def test_release_retains_registry_manifests_and_requires_security_scan(self):
+        workflow = (ROOT / ".github/workflows/build-and-push.yml").read_text()
+        jobs = yaml.load(workflow, Loader=yaml.BaseLoader)["jobs"]
+        self.assertIn("security-scan", jobs["publish-test-release"]["needs"])
+        self.assertNotRegex(workflow, r"--method DELETE|-X DELETE|delete-package-versions|Cleanup old untagged")
+
+    def test_lab_uses_local_bot_only_for_the_candidate_check(self):
+        from framework_lab import prepare_images
+
+        services = ("backend", "bot", "redis", "postgresql")
+        images = {key: f"ghcr.io/ikeniborn/familybudget-{key}@sha256:" + "a" * 64 for key in services}
+        original = images.copy()
+        bot_id = "sha256:" + "b" * 64
+        for candidate in (bot_id, None):
+            expected = {**original, "bot": candidate or original["bot"]}
+            with patch("framework_lab.subprocess.run") as run:
+                run.return_value.returncode = 0
+                self.assertEqual(prepare_images(images, candidate), expected)
+                self.assertEqual(images, original)
+                self.assertCountEqual([call.args[0] for call in run.call_args_list],
+                                      [["docker", "image", "inspect", ref] for ref in expected.values()])
+
+    def test_lab_rejects_bad_or_missing_local_bot_without_pulling_it(self):
+        from framework_lab import prepare_images
+
+        images = {"bot": "ghcr.io/ikeniborn/familybudget-bot@sha256:" + "a" * 64}
+        with patch("framework_lab.subprocess.run") as run:
+            for value in ("", "bot:pr", images["bot"], "sha256:123", "sha256:" + "z" * 64):
+                with self.assertRaises(ValueError):
+                    prepare_images(images, value)
+            run.assert_not_called()
+            candidate = "sha256:" + "c" * 64
+            run.side_effect = subprocess.CalledProcessError(1, "inspect")
+            with self.assertRaises(subprocess.CalledProcessError):
+                prepare_images(images, candidate)
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0], ["docker", "image", "inspect", candidate])
+            self.assertTrue(run.call_args.kwargs["check"])
 
     def test_timers_run_as_system_services_and_leave_ingress_closed(self):
         units = ROOT / "deploy/framework-prod/systemd"

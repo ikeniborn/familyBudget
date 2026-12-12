@@ -1,5 +1,6 @@
 """Run a synthetic release exercise with isolated containers and ephemeral bind mounts."""
 
+import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -280,7 +281,26 @@ def check_recovery(directory, containers, images):
     assert (directory / "reverse/uploads/receipt").read_text() == "synthetic"
 
 
+def prepare_images(images, bot_image_id=None):
+    # Keep the release manifest intact for backup and recovery checks.
+    prepared = images.copy()
+    if bot_image_id is not None:
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", bot_image_id):
+            raise ValueError("Expected the full local bot image ID")
+        prepared["bot"] = bot_image_id
+    for service, image in prepared.items():
+        local_bot = service == "bot" and bot_image_id is not None
+        result = subprocess.run(["docker", "image", "inspect", image], check=local_bot,
+                                capture_output=True, timeout=30)
+        if result.returncode:
+            subprocess.run(["docker", "pull", "--quiet", image], check=True, timeout=240)
+    return prepared
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bot-image-id", help="Use the scanned local bot image ID for the PR proxy check")
+    args = parser.parse_args()
     project = "fb-lab-" + secrets.token_hex(6)
     with tempfile.TemporaryDirectory(prefix=project + "-") as tmp:
         directory = Path(tmp)
@@ -290,10 +310,7 @@ def main():
                                              '{{.Label "com.docker.compose.project"}}'], text=True).splitlines()
         validate_lab(project, directory, existing)
         images = validate_manifest(json.loads((ROOT / "IMAGE_VERSIONS.json").read_text()))
-        for image in images.values():
-            if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
-                subprocess.run(["docker", "pull", "--quiet", image], check=True, timeout=240)
-        check_proxies(images)
+        check_proxies(prepare_images(images, args.bot_image_id))
         print("PASS backend, bot requests, polling and reporter proxy failure")
         check_tls(directory)
         print("PASS mutual TLS and rejection of missing or untrusted certificates")
