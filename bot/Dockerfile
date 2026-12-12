@@ -1,87 +1,40 @@
-# Multi-stage build for Family Budget Bot
-# Stage 1: Builder
-FROM python:3.11-slim-bookworm as builder
+# Resolve wheels on glibc for the same CPython ABI as the runtime.
+FROM python:3.11-slim-bookworm AS python-builder
 
-ARG PYTHON_VERSION=3.11
-# BUILD_DATE invalidates apt layer cache each CI run so security patches are picked up promptly.
-ARG BUILD_DATE=unknown
-ENV PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1 \
-    PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
-
-RUN echo "apt refresh: ${BUILD_DATE}" && \
-    apt-get update && \
-    apt-get dist-upgrade -y && \
-    apt-get install -y --no-install-recommends \
-    build-essential \
-    libgssapi-krb5-2 libk5crypto3 libkrb5-3 libkrb5support0 libcom-err2 libkeyutils1 \
-    && rm -rf /var/lib/apt/lists/*
-
-# Regenerate distroless-format dpkg metadata for packages we copy into the runtime image.
-# Distroless ships stale status.d files that mismatch upgraded libraries, producing false-positive Trivy reports.
-RUN mkdir -p /opt/dpkg-status && \
-    for pkg in libgssapi-krb5-2 libk5crypto3 libkrb5-3 libkrb5support0 libcom-err2 libkeyutils1 libexpat1; do \
-        dpkg-query -W -f='Package: ${Package}\nStatus: ${Status}\nPriority: ${Priority}\nSection: ${Section}\nInstalled-Size: ${Installed-Size}\nMaintainer: ${Maintainer}\nArchitecture: ${Architecture}\nMulti-Arch: ${Multi-Arch}\nSource: ${Source}\nVersion: ${Version}\nDepends: ${Depends}\nDescription: ${Description}\n' "$pkg" > "/opt/dpkg-status/$pkg" 2>/dev/null || true ; \
-    done
-
-# Create venv
-RUN python -m venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
-
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /build
 COPY bot/requirements.txt .
-
-# pip pinned explicitly: CVE-2025-8869, CVE-2026-1703, CVE-2026-3219, CVE-2026-6357 fixed in 26.1
-# setuptools>=80.0.0: vendors jaraco.context>=6.1.0 (CVE-2026-23949) and wheel>=0.46.2 (CVE-2026-24049)
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install "pip==26.1.2" "setuptools>=80.0.0" wheel && \
-    pip install -r requirements.txt
+    pip install --target=/opt/packages -r requirements.txt
 
-# Stage 2: Runtime (Distroless for security and size optimization)
-FROM gcr.io/distroless/python3-debian12:latest
+# Install signed Wolfi packages into an empty root. APK retains the package
+# database for Trivy. The installer and its shell stay in the build stage.
+FROM cgr.dev/chainguard/wolfi-base@sha256:6ab86c5e059da41ff1454b6f69ecd7422b94af41969f4e231aa23244e47d4a81 AS runtime-packages
+ARG BUILD_DATE=local
+RUN echo "Resolving runtime packages for ${BUILD_DATE}" && \
+    mkdir -p /runtime/etc/apk/keys && \
+    cp /etc/apk/keys/wolfi-signing.rsa.pub /runtime/etc/apk/keys/ && \
+    echo https://packages.wolfi.dev/os > /runtime/etc/apk/repositories && \
+    apk --root /runtime --initdb --no-cache add busybox wolfi-baselayout ca-certificates-bundle python-3.11 tzdata libstdc++ && \
+    apk --root /runtime --no-cache --no-commit-hooks del busybox && \
+    chroot /runtime /usr/bin/ldconfig && \
+    chroot /runtime /usr/bin/python3.11 -c "import ssl, sqlite3; from zoneinfo import ZoneInfo; ZoneInfo('Europe/Moscow')"
 
+FROM scratch
+COPY --from=runtime-packages /runtime/ /
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PATH="/opt/venv/bin:$PATH" \
-    PYTHONPATH=/opt/venv/lib/python3.11/site-packages:/app
+    PYTHONPATH=/opt/venv/lib/python3.11/site-packages:/app \
+    APP_HOME=/app
+COPY --from=python-builder /opt/packages/ /opt/venv/lib/python3.11/site-packages/
 
-# Copy SSL/TLS libraries from builder (required for Telegram API HTTPS connections)
-COPY --from=builder /usr/lib/x86_64-linux-gnu/libssl.so.3* /usr/lib/x86_64-linux-gnu/
-COPY --from=builder /usr/lib/x86_64-linux-gnu/libcrypto.so.3* /usr/lib/x86_64-linux-gnu/
-# Copy upgraded krb5 libraries (CVE-2026-40356: u4→u5)
-COPY --from=builder /usr/lib/x86_64-linux-gnu/libgssapi_krb5.so.2* /usr/lib/x86_64-linux-gnu/
-COPY --from=builder /usr/lib/x86_64-linux-gnu/libkrb5.so.3* /usr/lib/x86_64-linux-gnu/
-COPY --from=builder /usr/lib/x86_64-linux-gnu/libk5crypto.so.3* /usr/lib/x86_64-linux-gnu/
-COPY --from=builder /usr/lib/x86_64-linux-gnu/libkrb5support.so.0* /usr/lib/x86_64-linux-gnu/
-COPY --from=builder /usr/lib/x86_64-linux-gnu/libcom_err.so.2* /usr/lib/x86_64-linux-gnu/
-COPY --from=builder /usr/lib/x86_64-linux-gnu/libkeyutils.so.1* /usr/lib/x86_64-linux-gnu/
-# Copy upgraded expat (CVE-2026-76957: deb12u2→deb12u3; distroless base ships the stale one)
-COPY --from=builder /usr/lib/x86_64-linux-gnu/libexpat.so.1* /usr/lib/x86_64-linux-gnu/
-# CA certificates (required for TLS verification)
-COPY --from=builder /etc/ssl/certs /etc/ssl/certs
+WORKDIR $APP_HOME
 
-# Refresh dpkg metadata so Trivy reports match the actual binaries we copied (overrides stale distroless status.d)
-COPY --from=builder /opt/dpkg-status/ /var/lib/dpkg/status.d/
-
-# Copy venv from builder
-COPY --from=builder /opt/venv /opt/venv
-
-WORKDIR /app
-
-# Copy bot application (distroless runs as nonroot user UID 65532)
 COPY bot/ /app/bot/
+COPY bot/healthcheck.py /app/healthcheck.py
 
-# Copy healthcheck script with executable permissions (Python-based, no pgrep needed in distroless)
-COPY --chmod=755 bot/healthcheck.py /app/healthcheck.py
-
-# Note: Runtime directories (/app/logs) will be created via volume mounts in docker-compose.yml
-
-# Python-based healthcheck (no pgrep in distroless)
-# ENTRYPOINT is inherited from distroless base image (/usr/bin/python3.11)
-# NOTE: Distroless doesn't support shebang, must explicitly call python3
 HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
-    CMD ["python3", "/app/healthcheck.py"]
+    CMD ["/usr/bin/python3.11", "/app/healthcheck.py"]
 
 # OCI Image Labels (OpenContainer Initiative metadata standard)
 LABEL org.opencontainers.image.title="Family Budget Bot" \
@@ -98,6 +51,5 @@ LABEL org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${GIT_COMMIT}" \
       org.opencontainers.image.created="${BUILD_DATE}"
 
-# ENTRYPOINT is inherited from distroless base image (/usr/bin/python3.11)
-# CMD provides only the arguments to python
+ENTRYPOINT ["/usr/bin/python3.11"]
 CMD ["-m", "bot.main"]
