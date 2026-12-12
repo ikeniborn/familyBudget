@@ -63,17 +63,31 @@ def check_audit(audit):
             raise ValueError("Unsafe sequence state")
 
 
+def constraint_digest(definition):
+    """Canonicalize the two PG16 serializations of text ANY over literal varchar lists."""
+    item = r"\('[a-z_]+'::character varying\)::text"
+
+    def array_cast(match):
+        values = re.sub(r"\(('[a-z_]+'::character varying)\)::text", r"\1", match[1])
+        return f"= ANY ((ARRAY[{values}])::text[])"
+
+    normalized = re.sub(rf"= ANY \(ARRAY\[({item}(?:, {item})*)\]\)", array_cast, definition)
+    return hashlib.sha256(normalized.encode()).hexdigest()
+
+
 def audit_database(container, snapshot=None):
     query = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
     if snapshot:
         if not re.fullmatch(r"[A-F0-9-]+", snapshot):
             raise ValueError("Invalid snapshot")
         query += f"SET TRANSACTION SNAPSHOT '{snapshot}';\n"
-    result = {"tables": {}, "sequences": {}}
+    result = {"tables": {}, "sequences": {}, "checks": {}}
     for line in sql(container, query + AUDIT + "\nCOMMIT;\n").splitlines():
         group, *values = json.loads(line)
         if len(values) == 1:
             result[group] = values[0]
+        elif group == "checks":
+            result[group][values[0]] = constraint_digest(values[1])
         else:
             result[group][values[0]] = values[1]
     check_audit(result)

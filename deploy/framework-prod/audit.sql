@@ -18,9 +18,14 @@ SELECT json_build_array('db', json_build_object(
                    SELECT indexdef FROM pg_indexes WHERE schemaname = 'public'
                    UNION ALL
                    SELECT json_build_array(conrelid::regclass::text, conname, pg_get_constraintdef(oid))::text
-                   FROM pg_constraint WHERE connamespace = 'public'::regnamespace
+                   FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype <> 'c'
                ) definitions)
 )) FROM pg_database WHERE datname = current_database();
+
+-- PostgreSQL can render equivalent varchar array casts differently after a restore.
+-- Hash these definitions separately after normalizing the literal casts.
+SELECT json_build_array('checks', conrelid::regclass::text || '.' || conname, pg_get_constraintdef(oid))
+FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype = 'c';
 
 SELECT json_build_array('totals', coalesce(json_agg(json_build_array(financial_center_id, record_type, amount)
     ORDER BY financial_center_id, record_type COLLATE "C"), '[]'::json))

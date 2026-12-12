@@ -189,3 +189,14 @@ class BackupTests(unittest.TestCase):
             self.b.verify_images(IMAGES, before_polling=True)
         self.assertIn(IMAGES["bot"], calls)
         self.assertNotIn("familybudget-prod-bot-1", calls)
+
+    def test_postgresql_varchar_check_retains_every_literal_and_null_rule(self):
+        source = ("CHECK (((status IS NULL) OR ((status)::text = ANY "
+                  "((ARRAY['pending'::character varying, 'sent'::character varying])::text[]))))")
+        restored = ("CHECK (((status IS NULL) OR ((status)::text = ANY "
+                    "(ARRAY[('pending'::character varying)::text, ('sent'::character varying)::text]))))")
+        fingerprint = self.b.constraint_digest
+        self.assertEqual(fingerprint(source), fingerprint(restored))
+        for change in (restored.replace("sent", "failed"), restored.replace(" IS NULL", " IS NOT NULL"),
+                       restored.replace("= ANY", "<> ALL"), restored.replace("varying", "varying(3)")):
+            self.assertNotEqual(fingerprint(source), fingerprint(change))

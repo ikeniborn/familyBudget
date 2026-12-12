@@ -227,7 +227,7 @@ def check_recovery(directory, containers, images):
         CREATE TABLE alembic_version(version_num text);
         INSERT INTO alembic_version VALUES ('revision');
         CREATE TABLE t_f_budget_fact(id serial PRIMARY KEY, financial_center_id integer,
-                                    record_type varchar, amount bigint);
+                                    record_type varchar CHECK (record_type IN ('fact','plan')), amount bigint);
         INSERT INTO t_f_budget_fact(financial_center_id,record_type,amount) VALUES (1,'fact',250);
     """)
     old, candidate = [dict(prod_sha=str(i) * 40, images=images, version=f"1.0.{i}",
