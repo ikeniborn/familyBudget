@@ -172,3 +172,20 @@ class BackupTests(unittest.TestCase):
         with self.b.lock(self.root):
             with self.assertRaises(BlockingIOError), self.b.lock(self.root):
                 self.fail("duplicate lock")
+
+    def test_pre_polling_backup_checks_the_cached_bot_digest(self):
+        import json
+        import subprocess
+
+        calls = []
+
+        def inspect(args, **kwargs):
+            calls.append(args[-1])
+            if args[1] == "inspect":
+                return args[-1]
+            return json.dumps(list(IMAGES.values()))
+
+        with patch.object(subprocess, "check_output", side_effect=inspect):
+            self.b.verify_images(IMAGES, before_polling=True)
+        self.assertIn(IMAGES["bot"], calls)
+        self.assertNotIn("familybudget-prod-bot-1", calls)

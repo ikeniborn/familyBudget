@@ -104,3 +104,14 @@ class DrainTests(unittest.TestCase):
                 "com.docker.compose.project": "familybudget-test", "com.docker.compose.service": "bot"}}}):
                 with self.assertRaises(RuntimeError):
                     host.inventory()
+
+    def test_pre_polling_fence_requires_an_absent_bot(self):
+        guard = self.module.Writers(before_polling=True)
+        with patch("drain.docker", return_value=b"unexpected") as run:
+            with self.assertRaises(RuntimeError):
+                guard.stop_bot()
+            self.assertEqual(run.call_args.args[0], "ps")
+        with patch("drain.docker", return_value=b""):
+            guard.stop_bot()
+        with self.assertRaises(ValueError):
+            self.module.Cloud(before_polling=True)

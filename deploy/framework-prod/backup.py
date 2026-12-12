@@ -377,12 +377,15 @@ def save_both(root, category, images, generation):
     return key
 
 
-def verify_images(images, cloud=False):
+def verify_images(images, cloud=False, *, before_polling=False):
     """Match the actual image IDs, including stopped writers, to the recorded digests."""
     check_images(images)
     for service, key in (("backend", "backend"), ("bot", "bot"), ("postgres", "postgresql"), ("redis", "redis")):
         name = f"familybudget-{service}" if cloud else f"familybudget-prod-{service}-1"
-        actual = subprocess.check_output(["docker", "inspect", "-f", "{{.Image}}", name], text=True).strip()
+        if service == "bot" and before_polling and not cloud:
+            actual = images["bot"]
+        else:
+            actual = subprocess.check_output(["docker", "inspect", "-f", "{{.Image}}", name], text=True).strip()
         refs = json.loads(subprocess.check_output(["docker", "image", "inspect", "-f",
                                                   "{{json .RepoDigests}}", actual]))
         if images[key] not in refs:

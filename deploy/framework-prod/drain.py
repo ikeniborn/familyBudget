@@ -84,8 +84,12 @@ class Writers:
     services = ("backend", "bot", "redis", "postgres")
     legacy = False
 
-    def __init__(self):
+    def __init__(self, *, before_polling=False):
         self.ids = {}
+        self.before_polling = before_polling
+        if before_polling and self.legacy:
+            raise ValueError("Cloud polling requires a full drain")
+        self.writers = ("backend",) if before_polling else ("backend", "bot")
 
     def name(self, service):
         return f"{PROJECT}-{service}-1"
@@ -95,6 +99,8 @@ class Writers:
 
     def inventory(self):
         for service in self.services:
+            if service == "bot" and self.before_polling:
+                continue
             info = self.inspect(service)
             labels = info["Config"]["Labels"]
             if (labels.get("com.docker.compose.project") != self.project or
@@ -117,7 +123,7 @@ class Writers:
 
     def fence(self):
         self.inventory()
-        for service in ("backend", "bot"):
+        for service in self.writers:
             info = self.inspect(service)
             if info["HostConfig"]["RestartPolicy"]["Name"] != "no" or not info["State"]["Running"]:
                 raise RuntimeError("Writer is unfenced or already stopped")
@@ -148,7 +154,9 @@ class Writers:
 
     def clear(self, stopped):
         self.check_redis()
-        for service in ("bot", "backend"):
+        if self.before_polling:
+            self.require_no_bot()
+        for service in self.writers:
             info = self.inspect(service)
             expected = service == "backend" and not stopped
             if (info["State"]["Running"] != expected or info["HostConfig"]["RestartPolicy"]["Name"] != "no"
@@ -162,7 +170,15 @@ class Writers:
                    + (SELECT count(*) FROM pg_prepared_xacts WHERE database=current_database())"""
         return sql(self.ids["postgres"], query) == "0"
 
+    def require_no_bot(self):
+        if docker("ps", "-q", "--filter", "label=com.docker.compose.project=" + self.project,
+                  "--filter", "label=com.docker.compose.service=bot").strip():
+            raise RuntimeError("Unexpected polling process")
+
     def stop_bot(self):
+        if self.before_polling:
+            self.require_no_bot()
+            return
         cid = self.ids["bot"]
         since = datetime.now(timezone.utc).isoformat()
         docker("kill", "--signal", "TERM", cid)
