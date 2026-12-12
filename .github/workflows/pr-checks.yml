@@ -58,8 +58,17 @@ jobs:
           python3 -m unittest discover -s tests/deployment -v
           python3 -m pytest -q bot/tests --no-showlocals
           bash -n setup.sh deploy.sh install.sh scripts/lib/firewall.sh scripts/lib/config.sh scripts/lib/utils.sh tests/deployment/run_publication_lab.sh
-      - name: Rehearse production recovery with synthetic data
-        run: python3 tests/deployment/framework_lab.py
+      - name: Build and scan the bot before rehearsing recovery with synthetic data
+        run: |
+          set -euo pipefail
+          docker build -f bot/Dockerfile -t familybudget-bot:pr .
+          bot_id=$(docker image inspect -f '{{.Id}}' familybudget-bot:pr)
+          docker save -o "$RUNNER_TEMP/bot.tar" "$bot_id"
+          docker run --rm -v "$RUNNER_TEMP/bot.tar:/bot.tar:ro" -v "$PWD/.trivyignore:/root/.trivyignore:ro" \
+            aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 image \
+            --input /bot.tar --scanners vuln --ignorefile /root/.trivyignore --severity HIGH,CRITICAL --exit-code 1
+          docker run --rm --pull never --network none "$bot_id" /app/healthcheck.py
+          python3 tests/deployment/framework_lab.py --bot-image-id "$bot_id"
       - name: Build current application and disposable node images in CI
         run: |
           docker build -f postgres/Dockerfile -t familybudget-publication-postgres:ci .
