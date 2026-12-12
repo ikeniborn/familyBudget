@@ -51,6 +51,17 @@ class LabTests(unittest.TestCase):
                          "python3 -m unittest discover -s tests/deployment", "tests/deployment/framework_lab.py"):
             self.assertIn(required, commands)
 
+    def test_pr_exercises_and_scans_the_new_bot_image(self):
+        config = yaml.load((ROOT / ".github/workflows/pr-checks.yml").read_text(), Loader=yaml.BaseLoader)
+        steps = config["jobs"]["publication-isolation"]["steps"]
+        commands = "\n".join(step.get("run", "") for step in steps)
+        for required in ("docker build -f bot/Dockerfile -t familybudget-bot:pr",
+                         "docker run --rm --network none familybudget-bot:pr /app/healthcheck.py",
+                         'docker save -o "$RUNNER_TEMP/bot.tar" familybudget-bot:pr',
+                         "--input /bot.tar", "--ignorefile /root/.trivyignore",
+                         "--severity HIGH,CRITICAL --exit-code 1"):
+            self.assertIn(required, commands)
+
     def test_timers_run_as_system_services_and_leave_ingress_closed(self):
         units = ROOT / "deploy/framework-prod/systemd"
         self.assertIn("Europe/Amsterdam", (units / "familybudget-prod-backup.timer").read_text())
