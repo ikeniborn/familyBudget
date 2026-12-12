@@ -1,0 +1,17 @@
+[Unit]
+Description=FamilyBudget authenticated connection from Mini PC
+After=network-online.target docker.service
+BindsTo=docker.service
+
+[Service]
+Type=exec
+DynamicUser=yes
+LoadCredential=stunnel.conf:/opt/familybudget-prod/stunnel.conf
+LoadCredential=fb-server.pem:/opt/familybudget-prod/tls/fb-server.pem
+LoadCredential=fb-server.key:/opt/familybudget-prod/tls/fb-server.key
+LoadCredential=fb-client.pem:/opt/familybudget-prod/tls/fb-client.pem
+ExecStart=/usr/bin/stunnel %d/stunnel.conf
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
