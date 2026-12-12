@@ -97,6 +97,7 @@ def check_tls(directory):
                     time.sleep(0.1)
             for identity in ("client", None, "unknown"):
                 ctx = ssl.create_default_context(cafile=str(directory / "fb-server.pem"))
+                ctx.minimum_version = ssl.TLSVersion.TLSv1_2
                 if identity:
                     ctx.load_cert_chain(directory / f"fb-{identity}.pem", directory / f"fb-{identity}.key")
                 with socket.create_connection(address, timeout=3) as raw:
