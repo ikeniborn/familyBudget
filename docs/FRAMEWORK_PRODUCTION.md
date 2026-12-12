@@ -457,19 +457,47 @@ ssh framework 'docker ps --filter label=com.docker.compose.project=familybudget-
 ```
 
 7. Record restored write access in UTC. Require healthy private and public responses, a single polling consumer and successful proxied Bot API probes from both application containers. Check framing, static caching, WebSocket upgrade and the 20 MiB request limit. Verify that fbd and all shared routes retain the original responses and Traefik has not restarted.
-8. Have the owner sign in using an existing passkey, open the Telegram Mini App, request a bot response and record one controlled transaction. Require one durable record and an identical balance after reload. Require a live update in the second session. Check mobile, tablet and desktop views.
-9. Only after acceptance, enable unattended recovery, backup and polling. Require two verified backup locations, an unchanged active SHA after the duplicate poll, and an independent Telegram report. Check the stopped cloud writers and record the recovery deadline and responsible owner.
+8. If acceptance may delay the nightly backup, obtain separate owner approval to run this block early. Keep boot recovery and release polling disabled. Verify the local set against an independent MinIO download. Otherwise proceed to the owner checks and start backups in step 9.
+
+```bash
+ssh framework 'sudo -n bash -s' <<'SH'
+set -eu
+systemctl start familybudget-prod-backup.service
+systemctl enable --now familybudget-prod-backup.timer
+systemctl show familybudget-prod-backup.timer familybudget-prod-resume.service familybudget-prod-deploy.timer -p Id -p ActiveState -p UnitFileState
+SH
+```
+
+Have the owner sign in using an existing passkey, open the Telegram Mini App, request a bot response and record one controlled transaction. Require one durable record and an identical balance after reload. Require a live update in the second session. Check mobile, tablet and desktop views.
+
+9. After acceptance, enable recovery for the next boot. Do not start the resume service on a running deployment. Back up the accepted state and verify both locations. Before enabling polling, confirm the authorization is unchanged and the repeated poll preserves the release and running containers. Verify the Telegram report independently. Check the stopped cloud writers and record the recovery deadline and responsible owner.
 
 ```bash
 ssh framework 'sudo -n bash -s' <<'SH'
 set -eu
 systemctl enable familybudget-prod-resume.service
-systemctl enable --now familybudget-prod-backup.timer familybudget-prod-deploy.timer
 systemctl start familybudget-prod-backup.service
+systemctl enable --now familybudget-prod-backup.timer
+SH
+```
+
+Compare the latest local receipt and files with a fresh MinIO download. Stop on any mismatch. Confirm the active SHA and attempt match the latest authorized release before the duplicate poll.
+
+```bash
+ssh framework 'sudo -n bash -s' <<'SH'
+set -euo pipefail
+journal=/opt/familybudget-prod/release-state/release.json
+jq -e '.phase == "active" and .decision == "applied"' "$journal"
+before=$(sha256sum "$journal")
+running=$(docker ps --no-trunc --filter label=com.docker.compose.project=familybudget-prod --format '{{.ID}}' | sort)
+test "$(printf '%s\n' "$running" | wc -l)" -eq 4
 systemctl start familybudget-prod-deploy.service
+test "$before" = "$(sha256sum "$journal")"
+test "$running" = "$(docker ps --no-trunc --filter label=com.docker.compose.project=familybudget-prod --format '{{.ID}}' | sort)"
+systemctl enable --now familybudget-prod-deploy.timer
 systemctl list-timers --all 'familybudget-prod-*' --no-pager
 systemctl show familybudget-prod-deploy.service familybudget-prod-backup.service -p Result -p ExecMainStatus
-jq '{phase,sha:.current.prod_sha,last,decision,notified}' /opt/familybudget-prod/release-state/release.json
+jq '{phase,sha:.current.prod_sha,last,decision,notified}' "$journal"
 SH
 ```
 

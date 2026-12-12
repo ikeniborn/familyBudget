@@ -1,6 +1,6 @@
 ---
 review:
-  plan_hash: "e6304702ff97b290"
+  plan_hash: "1560e8e07e73ce76"
   last_run: 2026-12-12
   phases:
     structure: { status: passed }
@@ -9,6 +9,13 @@ review:
     verifiability: { status: passed }
     consistency: { status: passed }
   findings: []
+result_check:
+  verdict: OK
+  source: plan
+  plan_hash: "1560e8e07e73ce76"
+  last_run: 2026-12-12
+  reviewed: true
+  docs_checked: true
 chain:
   intent: docs/superpowers/intents/2026-12-12-framework-production-migration-intent.md
   spec: docs/superpowers/specs/2026-12-12-framework-production-migration-design.md
@@ -528,13 +535,14 @@ ssh framework 'docker ps --filter label=com.docker.compose.project=familybudget-
 ssh framework 'sudo -n python3 -c "import json; print(json.load(open(\"/opt/familybudget-prod/release-state/release.json\"))[\"phase\"])"'
 ```
 
-- [ ] **12.2 Accept the production flows. HUMAN CHECKPOINT:** The owner uses an existing passkey, opens the Mini App, checks the bot and records a controlled transaction. Require one durable record, a matching balance on reload and a live second-session update. Compare desktop, tablet and phone behavior. Repeat the R2 baseline and require unchanged shared services and no Traefik restart.
+- [ ] **12.2 Accept the production flows. HUMAN CHECKPOINT:** With separate owner approval, start and verify backups during acceptance to avoid missing the nightly run. Keep boot recovery and release polling disabled until acceptance. The owner uses an existing passkey, opens the Mini App, checks the bot and records a controlled transaction. Require one durable record, a matching balance on reload and a live second-session update. Compare desktop, tablet and phone behavior. Repeat the R2 baseline and require unchanged shared services and no Traefik restart.
 
 ```bash
 ssh minipc 'docker inspect minipc-platform-traefik-1 --format "{{.State.StartedAt}} {{.RestartCount}}"'
+ssh framework 'systemctl show familybudget-prod-backup.timer familybudget-prod-resume.service familybudget-prod-deploy.timer -p Id -p ActiveState -p UnitFileState'
 ```
 
-- [ ] **12.3 Enable operations after acceptance.** Start the backup and deploy timers from the runbook. Verify the latest completed backup from both locations. Require the authorized SHA to remain unchanged during a repeated poll. Verify the bot and successful reporting independently. Confirm the retained cloud writers remain off. Record the recovery expiry and owner. Keep retirement with the owner.
+- [ ] **12.3 Enable operations after acceptance.** Enable recovery for the next boot. Take a current backup and ensure the backup timer is active. Verify the latest completed backup from both locations. Require the authorized SHA and running containers to remain unchanged during a repeated poll. Then enable the deploy timer. Verify the bot and successful reporting independently. Confirm the retained cloud writers remain off. Record the recovery expiry and owner. Keep retirement with the owner.
 
 ```bash
 ssh framework 'systemctl list-timers --all "familybudget-prod-*" --no-pager'
