@@ -151,7 +151,7 @@ class Host(Runtime):
 class Deployment:
     def __init__(self, runtime):
         self.runtime = runtime
-        self.path = runtime.state / "journal.json"
+        self.path = runtime.state / "release.json"
         self.data = json.loads(self.path.read_text()) if self.path.exists() else {"phase": "inactive"}
 
     def save(self, phase: str, **fields):

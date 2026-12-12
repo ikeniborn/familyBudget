@@ -174,7 +174,7 @@ def verify_set(directory: Path) -> dict:
 def capture(destination: Path, images: dict, *, source=POSTGRES, uploads=None) -> Path:
     check_images(images)
     if uploads is None:
-        state = json.loads((ROOT / "release-state/journal.json").read_text())
+        state = json.loads((ROOT / "release-state/release.json").read_text())
         uploads = ROOT / "data" / state["generation"] / "uploads"
     destination.mkdir(mode=0o700, parents=True)
     before = tree(uploads)
@@ -423,7 +423,7 @@ def main():
                 send(directory, sys.stdout.buffer)
             return
         if args.action == "daily":
-            journal = json.loads((state / "journal.json").read_text())
+            journal = json.loads((state / "release.json").read_text())
             if journal["phase"] != "active":
                 raise RuntimeError("Deployment is not active")
             images = journal["current"]["images"]

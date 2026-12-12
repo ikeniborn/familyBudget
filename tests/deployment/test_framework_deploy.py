@@ -29,7 +29,7 @@ class DeploymentTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.host = Mock()
         self.host.state = Path(temp.name)
-        self.host.path = self.host.state / "journal.json"
+        self.host.path = self.host.state / "release.json"
         self.host.latest.return_value = {"id": 2, "run_attempt": 1, "head_sha": NEW["prod_sha"]}
         self.host.resolve.return_value = NEW
         self.host.backup.return_value = KEY
