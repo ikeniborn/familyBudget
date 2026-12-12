@@ -1,6 +1,6 @@
 ---
 review:
-  plan_hash: "bf72ba841789454e"
+  plan_hash: "e6304702ff97b290"
   last_run: 2026-12-12
   phases:
     structure: { status: passed }
@@ -165,7 +165,7 @@ self.assertTrue(all(t["rootCAs"] and t["certificates"] for t in routes["serversT
 python3 -m unittest discover -s tests/deployment -p test_framework_ingress.py -v
 ```
 
-- [ ] **3.3 Implement R1, R2.** Build the namespaced routers from the checked template. Require TLS verification, a stable server name and a dedicated client pair. Validate the numeric address and port. Run a foreground stunnel instance outside the existing service. Install only the client key and trust material on Mini PC. Keep the server key on Framework. Document creation, expiry checks, renewal and a narrow source-only UFW rule in Task 8. Use this core operation.
+- [ ] **3.3 Implement R1, R2.** Build the namespaced routers from the checked template. Require TLS verification, a stable server name and a dedicated client pair. Validate the numeric address and port. Run a foreground stunnel instance outside the existing service. Install only the client key and trust material on Mini PC. Keep the server key on Framework. Document certificate creation, expiry checks, renewal and pinned client verification in Task 8. Preserve the open LAN and existing firewall rules. Use this core operation.
 
 ```python
 transport.update(serverName="familybudget.internal", rootCAs=["/conf.d/fb-ca.pem"],
@@ -444,7 +444,7 @@ ssh ikenibornbudget 'docker ps --filter name=familybudget --format "{{.Names}} {
 ssh framework 'docker ps --filter label=com.docker.compose.project=familybudget-rehearsal --format "{{.Names}} {{.Ports}} {{.Status}}"'
 ```
 
-- [ ] **9.4 Review release readiness.** Verify that the combined outage estimate, including DNS and certificate issuance, is within the approved window. Record restore times, uncertainty and the rollback decision. **HUMAN CHECKPOINT:** If the estimate exceeds 20 minutes or evidence is incomplete, obtain a revised decision before downtime. Inspect the exact change set below. Expect only the named files and approved chain artifacts.
+- [ ] **9.4 Review release readiness.** Estimate the write outage from rehearsal and report the DNS cache and certificate interruption separately. Record restore times, uncertainty and the rollback decision. **HUMAN CHECKPOINT:** If the write outage estimate exceeds 20 minutes or evidence is incomplete, obtain a revised decision before downtime. Inspect the exact change set below. Expect only the named files and approved chain artifacts.
 
 ```bash
 git diff --name-status 98a8ac0363a428b360ad230f63931d6b906890a4 HEAD
@@ -453,15 +453,15 @@ git status --short
 
 ### Task 10. Verify the candidate and prepare ingress (R1–R5)
 
-**Files and interfaces:** Use the approved development PR to test, the release workflow, the Task 2 runtime and Task 3 templates. Produce an owner-authorized production SHA, verified test metadata, four digests and evidence of the corrected bot.
+**Files and interfaces:** Use the approved development PR to test, the release workflow, the Task 2 runtime and Task 3 templates. Produce an owner-authorized production SHA, verified test metadata, four digests and evidence of the corrected bot. Limit the owner-approved release fixes to `frontend/web/static/js/lists/listsManager/core/stateManager.ts`, `bot/Dockerfile`, `.github/workflows/build-and-push.yml`, `.github/workflows/pr-checks.yml`, version files and their deployment checks. Keep `IMAGE_VERSIONS.json` CI-owned.
 
-- [ ] **10.1 Open the approved development PR to test.** Check the branch and diff first. Follow git-workflow. Require green PR checks and the test merge through the normal review process. An actual approval or merge by the owner is a **HUMAN CHECKPOINT**. Inspect the checks with the following command.
+- [ ] **10.1 Open the approved development PR to test.** Check the branch and diff first. Follow git-workflow. Resolve the existing ESLint failure by changing only the unconditional pagination loop syntax. Require the same page boundaries and exit conditions. Require green PR checks and the test merge through the normal review process. An actual approval or merge by the owner is a **HUMAN CHECKPOINT**. Inspect the checks with the following command.
 
 ```bash
 gh pr checks dev-framework-production-migration --watch
 ```
 
-- [ ] **10.2 Validate the test deployment.** Require the successful VERSION-changing test push, security scan, exact attestation and matching four running test digests. Check the test bot starts polling. Verify queued synthetic work after a pause and the graceful shutdown test. Compare test HTTPS and Telegram flows. Rehearse the verified candidate on isolated storage and confirm no pending migration or data differences. Require a compatible corrected bot for the cloud recovery path. Stage its digest without starting a second poller. Reconfirm the time estimate before proceeding.
+- [ ] **10.2 Validate the test deployment.** For the blocked bot scan, use the owner-approved follow-up PR through 10.1. Use the backend's Wolfi Python 3.11 approach for the bot. Keep the Trivy threshold and test the exact image. Disable automatic GHCR deletion to preserve referenced child manifests. Preserve the cached legacy bot. Require a successful VERSION-changing test push, security scan, exact attestation, pullable release digests and matching four running test digests. Check polling, queued work after a pause and graceful shutdown. Compare test HTTPS and Telegram flows. Rehearse the verified candidate on isolated storage and confirm no pending migration or data differences. Stage the corrected cloud recovery bot by digest without starting a second poller. Reconfirm the time estimate.
 
 ```bash
 gh run list --workflow build-and-push.yml --branch test --limit 3 --json headSha,status,conclusion,databaseId
@@ -469,14 +469,14 @@ ssh minipc 'docker ps --filter label=com.docker.compose.project=familybudget-tes
 curl --fail --silent --show-error --output /dev/null --write-out '%{http_code}\\n' https://fbd.ikeniborn.ru/health
 ```
 
-- [ ] **10.3 Authorize the exact release. HUMAN CHECKPOINT:** The owner promotes test through the protected production PR and manually dispatches the new Actions workflow on prod. Require a matching successful attempt and the Task 4 verifier output. Keep the timer and production writers off on Framework.
+- [ ] **10.3 Authorize the exact release. HUMAN CHECKPOINT:** Require the owner's decision to promote test through the protected production PR and a manual dispatch under the owner account on prod. Require a matching successful attempt and the Task 4 verifier output. Keep the timer and production writers off on Framework.
 
 ```bash
 gh run list --workflow deploy-prod.yml --branch prod --event workflow_dispatch --limit 1 --json headSha,status,conclusion,databaseId
 ssh framework 'cd /opt/familybudget-prod && sudo -n python3 bin/deploy.py --check'
 ```
 
-- [ ] **10.4 Prepare the protected route. HUMAN CHECKPOINT:** Obtain approval for the specific host policy rule. Use the runbook to install the scoped rule, certificates and dedicated service. Use a synthetic listener to prove accepted and rejected clients. Verify the production tunnel stays closed afterwards. Keep the production Traefik file outside the watched directory until Task 11. Verify the units on Framework.
+- [ ] **10.4 Prepare the protected route.** Preserve the owner's open LAN policy. Record the firewall state. Install the certificates and the dedicated service. Use a synthetic loopback listener. Require HTTP 200 with the pinned client certificate. Reject missing and untrusted client certificates before forwarding HTTP. Confirm unchanged firewall rules and a closed tunnel afterwards. Keep the production Traefik file outside the watched directory until Task 11. Verify the units on Framework.
 
 ```bash
 ssh framework 'sudo -n systemd-analyze verify /etc/systemd/system/familybudget-prod-*.service /etc/systemd/system/familybudget-prod-*.timer'
@@ -486,13 +486,13 @@ ssh framework 'sudo -n systemd-analyze verify /etc/systemd/system/familybudget-p
 
 **Files and interfaces:** Use `docs/FRAMEWORK_PRODUCTION.md`, the installed system units, the verified digests, the private cutover journal and the original cloud configuration. Produce the measured write outage and the activation boundary. Never guess a DNS target from a cached answer.
 
-- [ ] **11.1 Prepare DNS. HUMAN CHECKPOINT:** Obtain explicit approval before lowering TTL. Confirm the authoritative IPv4 and IPv6 records, the reserved home ingress and reachability of ports 80 and 443. Preserve the old address. Require TTL 300 at both authorities. Wait the previously advertised TTL of 86400 seconds after both change. If the observed TTL differs, wait the larger previously advertised value.
+- [ ] **11.1 Confirm DNS and issue the certificate. HUMAN CHECKPOINT:** The owner changed the address early. The registrar panel has no separate TTL control. Verify both authorities, the reserved home address, ports 80 and 443, TTL 86400 and no AAAA. Preserve the old address. Require explicit permission to publish the permanent router and issue the HTTP-01 certificate with the tunnel closed. Follow the runbook. Require trusted TLS, a gateway error on the new address and cloud health 200 by the old address. Never enable temporary cloud forwarding.
 
 ```bash
 for ns in ns1.reg.ru ns2.reg.ru; do dig @"$ns" +noall +answer fb.ikeniborn.ru A; dig @"$ns" +noall +answer fb.ikeniborn.ru AAAA; done
 ```
 
-- [ ] **11.2 Freeze cloud writes. HUMAN CHECKPOINT:** Obtain approval for the outage, A-record switch, rollback conditions and a 7 to 14 day cloud recovery period. Repeat the preflight and require the identical tip and healthy baseline. Follow the runbook to fence restarts, stop the old ingress, finish the bot and drain both application workers. Verify stopped writers and no automatic restart. Require zero queued, failed or in-flight writes and no lost lock before final capture.
+- [ ] **11.2 Freeze cloud writes. HUMAN CHECKPOINT:** Obtain approval for the write outage, cached DNS risk, rollback conditions and a 14-day recovery period. Report the DNS interruption separately. Repeat the preflight and require the identical tip and healthy baseline. Follow the runbook to fence restarts, stop the old ingress, finish the bot and drain both application workers. Verify stopped writers and no automatic restart. Require zero queued, failed or in-flight writes and no lost lock before final capture.
 
 ```bash
 ssh ikenibornbudget 'docker inspect familybudget-backend familybudget-bot --format "{{.Name}} {{.State.Running}} {{.HostConfig.RestartPolicy.Name}}"'
@@ -504,7 +504,7 @@ ssh ikenibornbudget 'docker inspect familybudget-backend familybudget-bot --form
 ssh framework 'cd /opt/familybudget-prod && sudo -n python3 bin/deploy.py --check'
 ```
 
-- [ ] **11.4 Activate the approved address.** Change the A record only within the approval from 11.2. Verify both authorities and then load the namespaced router. Require a valid certificate for fb via HTTP-01 with the tunnel still closed. Hold on any unexpected AAAA record or TLS failure. Restore the old route under the approved rollback conditions if the limit is reached.
+- [ ] **11.4 Recheck the approved address.** Do not change DNS or reinstall the router. Verify both authorities and trusted TLS with the tunnel still closed. Require the frozen source, fetched copy and prepared restore to agree. On a failure or after 20 minutes before activation, keep Framework fenced and apply the approved pre-activation rollback. The owner restores the previous A record after cloud verification. Stop both sites on uncertainty.
 
 ```bash
 for ns in ns1.reg.ru ns2.reg.ru; do dig @"$ns" +noall +answer fb.ikeniborn.ru A; dig @"$ns" +noall +answer fb.ikeniborn.ru AAAA; done
@@ -522,7 +522,7 @@ ssh framework 'docker ps --filter label=com.docker.compose.project=familybudget-
 
 **Files and interfaces:** Use the release journal, backup receipts, host probes and private runbook evidence. Update the linked task, architecture and explicit specification pages. Keep the evidence redacted.
 
-- [ ] **12.1 Verify recovery direction.** Reconcile the two rehearsal records from 9.3 with the live decision. On a real failure at any point in Task 11, inspect the durable phase with the command below. Before activation, keep Framework fenced and use the unchanged cloud data with the fixed bot. After activation, quiesce Framework and restore its newest frozen set to separate cloud storage. Require matching audits and exclusive ownership before reversing traffic. If uncertain, keep both writers stopped and escalate. Never run a live rollback merely to demonstrate success.
+- [ ] **12.1 Verify recovery direction.** Reconcile the two rehearsal records from 9.3 with the live decision. On a real failure in Task 11, inspect the durable phase with the command below. Before activation, keep Framework fenced and use the unchanged cloud data with the fixed bot. After activation, quiesce Framework and keep the cloud fenced. **HUMAN CHECKPOINT:** Obtain approval for a separate reverse window. Restore the newest frozen set to separate cloud storage. Require matching audits and exclusive ownership before reversing traffic. If uncertain, keep both writers stopped and escalate. Never run a live rollback merely to demonstrate success.
 
 ```bash
 ssh framework 'sudo -n python3 -c "import json; print(json.load(open(\"/opt/familybudget-prod/release-state/release.json\"))[\"phase\"])"'

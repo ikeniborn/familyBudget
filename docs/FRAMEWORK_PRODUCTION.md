@@ -183,7 +183,7 @@ ssh framework 'free -h && df -h /opt'
 
 ## Test and release
 
-1. Open a PR into test. Require green PR checks and the owner's review and merge. Require the VERSION-changing test push, security scan, exact attestation and all four matching test digests. Check that the bot is healthy, has started polling and handles the owner's test interaction. Check the shutdown and queued-update tests.
+1. Open a PR into test. Require green PR checks and the owner's approval before merging. Require the VERSION-changing test push, security scan, exact attestation and all four matching test digests. Check that the release images and their child manifests are available. Keep automatic GHCR deletion disabled. Preserve the cached legacy bot image because two of its child manifests are unavailable. Use the corrected bot for every restart. Check polling, the owner's test interaction, shutdown and queued updates.
 2. Use the retained remote rehearsal target. If the source or candidate has changed, repeat the isolated rehearsal from fresh storage. Run only Alembic in the backend image on the internal network. Require matching current and head revisions. This release has no schema changes. Stop on any audit difference.
 
 ```bash
@@ -227,14 +227,13 @@ PY
 ssh framework "sudo -n python3 -B /opt/familybudget-prod/bin/backup.py compare '$KEY' familybudget-rehearsal-remote-1 --fetched"
 ```
 
-3. Confirm that the corrected bot image can start in the cloud on rollback. Confirm the estimate with the owner. Have the owner promote the reviewed test tip through a protected PR into prod. The owner must run **Authorize Framework production release** on prod. A successful authorization does not indicate installation.
+3. Confirm that the corrected bot image can start in the cloud on rollback. Confirm the estimate with the owner. Require the owner's decision to promote the reviewed test tip through a protected PR into prod. Require a manual **Authorize Framework production release** run on prod under the owner account. A successful authorization does not indicate installation.
 4. Reserve the reviewed subnet and loopback port. Check each allocation on Framework first. Copy the application identity only over SSH. Generate fresh database and cache passwords on Framework. The application-specific Telegram proxy must use the Mini PC LAN address on port 18888. Keep the test bridge unchanged. Stop if the live values require different literal encoding.
 
 ```bash
 set -euo pipefail
 FRAMEWORK_IP=$(ssh -G framework 2>/dev/null | awk '$1=="hostname" {print $2}')
 MINIPC_IP=$(ssh minipc "ip -j route get '$FRAMEWORK_IP'" | jq -er '.[0].prefsrc')
-LAN_IFACE=$(ssh framework "ip -j route get '$MINIPC_IP'" | jq -er '.[0].dev')
 TLS_PORT=18443
 BACKEND_PORT=18080
 ssh framework "ip -4 route; sudo -n ss -H -ltn | awk '{print \$4}' | grep -E ':($BACKEND_PORT|$TLS_PORT)$' || true"
@@ -290,11 +289,11 @@ PY
 
 ## Private ingress
 
-Obtain explicit approval for the specific source, destination, interface and TCP port before changing UFW. Confirm default deny and no broader allowance. Keep existing services unchanged. Use the reviewed [Traefik transports](https://doc.traefik.io/traefik/v3.3/routing/services/) and [stunnel peer verification](https://www.stunnel.org/manual.html). Generate the two private keys on their respective hosts. Keep the client files and router outside the watched directory.
+Keep the LAN open and leave UFW unchanged. LAN clients can reach the TCP listener while it is active. Only the pinned Mini PC client certificate can authorize a connection to the loopback backend. Use the reviewed [Traefik transports](https://doc.traefik.io/traefik/v3.3/routing/services/) and [stunnel peer verification](https://www.stunnel.org/manual.html). Generate each private key on its own host. Keep the client files and router outside the watched directory until cutover.
 
 ```bash
 set -euo pipefail
-ssh framework "sudo -n ufw allow in on '$LAN_IFACE' proto tcp from '$MINIPC_IP' to '$FRAMEWORK_IP' port '$TLS_PORT' comment 'FamilyBudget Mini PC mTLS'"
+FIREWALL_BEFORE=$(ssh framework 'sudo -n ufw status numbered' | sha256sum)
 ssh framework 'sudo -n bash -s' <<'SH'
 set -euC
 umask 077
@@ -329,7 +328,7 @@ systemd-analyze verify /etc/systemd/system/familybudget-prod-*
 SH
 ```
 
-Use a temporary empty HTTP server on loopback. A trusted client must succeed. An anonymous client must fail. Confirm that the dedicated listener is inactive afterwards. Never enable the ingress service at boot.
+Use a temporary HTTP server on loopback. Require exactly two trusted requests in its journal. Reject anonymous and unrelated clients before HTTP. Confirm that the dedicated listener is inactive afterwards. Never enable the ingress service at boot.
 
 ```bash
 set -euo pipefail
@@ -341,19 +340,40 @@ set -eu
 cd /opt/minipc-traefik/.fb-prod
 url="https://familybudget.internal:$2/"
 resolve="familybudget.internal:$2:$1"
-curl -fsS --noproxy '*' --resolve "$resolve" --cacert fb-ca.pem --cert fb-client.pem --key fb-client.key "$url" -o /dev/null
-if curl -fsS --noproxy '*' --resolve "$resolve" --cacert fb-ca.pem "$url" -o /dev/null; then exit 1; fi
+umask 077
+tmp=$(mktemp -d)
+trap 'rm -f -- "$tmp/other.key" "$tmp/other.pem"; rmdir -- "$tmp"' EXIT
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=UnknownFamilyBudgetClient -addext extendedKeyUsage=clientAuth -keyout "$tmp/other.key" -out "$tmp/other.pem"
+request=(curl --silent --max-time 8 --noproxy '*' --resolve "$resolve" --cacert fb-ca.pem -o /dev/null -w '%{http_code}' "$url")
+trusted() {
+  test "$("${request[@]}" --cert fb-client.pem --key fb-client.key)" = 200
+}
+rejected() {
+  if code=$("${request[@]}" "$@"); then exit 1; else status=$?; fi
+  test "$code" = 000
+  case $status in 35|52|55|56) ;; *) exit 1 ;; esac
+}
+trusted
+rejected
+rejected --cert "$tmp/other.pem" --key "$tmp/other.key"
+trusted
+SH
+ssh framework 'sudo -n bash -se' <<'SH'
+id=$(systemctl show -p InvocationID --value familybudget-prod-probe.service)
+test "${#id}" = 32
+test "$(journalctl --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$id" | grep -c "GET / HTTP/")" = 2
 SH
 ssh framework 'sudo -n systemctl stop familybudget-prod-ingress.service familybudget-prod-probe.service'
 trap - EXIT
-ssh framework 'systemctl show familybudget-prod-ingress.service -p ActiveState'
+test "$(ssh framework 'systemctl show familybudget-prod-ingress.service -p ActiveState --value')" = inactive
+test "$(ssh framework 'sudo -n ufw status numbered' | sha256sum)" = "$FIREWALL_BEFORE"
 ```
 
 Record both expiry dates. Rotate before the first expiry. Generate new client and server credentials in separate private staging directories. Verify the issuer, hostname and client pin. During an approved window, stop this tunnel, switch the two credential sets together, reload only the production file and repeat both client checks. Retain the old pair until public acceptance. Keep the existing ACME store and shared Traefik process intact.
 
 ## First cutover
 
-1. Obtain explicit approval before lowering TTL. Confirm the reserved public address from the router and external reachability of ports 80 and 443. Save the original address. Change only the A-record TTL to 300. Require both authoritative servers to agree. Check AAAA and stop on an unexpected address. Wait at least 86400 seconds after the last authority changes. Use any larger previously advertised TTL.
+1. Confirm the reserved public address and external reachability of ports 80 and 443. Preserve the previous cloud address. The owner changed the A record early. The registrar panel has no separate TTL setting. Do not change DNS again. Require the reserved IPv4 on both authorities, a TTL of 86400 seconds and no AAAA record. Record when the last authority first confirms the change. Track DNS disruption separately from the write freeze.
 
 ```bash
 for ns in ns1.reg.ru ns2.reg.ru; do
@@ -363,8 +383,37 @@ done
 date -u +%FT%TZ
 ```
 
-2. Obtain explicit approval for the outage, A-record change, rollback conditions and a 7 to 14 day cloud recovery period. Include the measured rehearsal time and DNS and HTTP-01 uncertainty. The owner accepts a temporary HTTPS outage during certificate issuance. Repeat the baseline. Freeze other deployment paths. Check for active backup and scheduled jobs. Record the start of the write freeze in UTC.
-3. Save and suspend only the FamilyBudget backup line. Fence writer and ingress restarts. Stop the cloud entry point and bot first. The legacy bot needs fresh evidence of completed handler and API shutdown before terminating its idle process. Require an exclusive expiring lock, no queued or failed work, paired write receipts and no pending database transaction. Never clear or bypass a queue. Require all three processes stopped with restart disabled.
+2. Obtain the owner's approval for the permanent router and [HTTP-01](https://letsencrypt.org/docs/challenge-types/#http-01-challenge) before stopping cloud writes. Set HOME_IP to the confirmed public IPv4. Keep the Framework tunnel closed. Never forward to the old cloud, copy its key or edit ACME storage. Publish the staged files once. If they are already present, verify their contents and skip installation.
+
+```bash
+set -euo pipefail
+ssh minipc 'sudo -n bash -s' <<'SH'
+set -eu
+cd /opt/minipc-traefik
+test ! -e conf.d/fb-prod.yml
+install -m 600 .fb-prod/fb-client.pem .fb-prod/fb-client.key .fb-prod/fb-ca.pem conf.d/
+install -m 600 .fb-prod/fb-prod.yml .fb-prod/activate.yml
+mv .fb-prod/activate.yml conf.d/fb-prod.yml
+SH
+```
+
+Wait for a trusted certificate. Repeat only the probes during issuance. Require a gateway error on the new address from outside the LAN and through the normal Framework resolver. Require healthy TLS on the original cloud address. Set CLOUD_IP to the saved IPv4. Stop on any mismatch.
+
+```bash
+set -euo pipefail
+openssl s_client -connect "$HOME_IP:443" -servername fb.ikeniborn.ru -verify_hostname fb.ikeniborn.ru -verify_return_error </dev/null 2>/dev/null | openssl x509 -noout -subject -issuer -dates
+test "$(ssh ikenibornbudget "curl --noproxy '*' -sS --max-time 10 --resolve 'fb.ikeniborn.ru:443:$HOME_IP' -o /dev/null -w '%{http_code}' https://fb.ikeniborn.ru/ready")" = 502
+ssh framework 'sudo -n python3 -B -' <<'PY'
+import sys
+sys.path.insert(0, "/opt/familybudget-prod/bin")
+import deploy
+deploy.Host(deploy.ROOT).require_tls()
+PY
+curl --noproxy '*' -fsS --max-time 10 --resolve "fb.ikeniborn.ru:443:$CLOUD_IP" https://fb.ikeniborn.ru/health | jq -e '.status == "healthy"'
+```
+
+3. Obtain explicit approval for downtime, rollback conditions, the remaining DNS risk and the agreed 14-day cloud recovery period. Report the rehearsal estimate. Clients using the new address receive 502 until activation. Clients using cached cloud answers may lose access for the remaining TTL after the freeze. Reversing DNS can also take up to a day. Repeat the shared baseline. Prevent competing releases and check scheduled jobs. If the owner has not approved the outage, keep only the cloud writers running.
+4. Save and suspend only the FamilyBudget backup line. Record the start of the write freeze in UTC. Fence writer and ingress restarts. Stop the cloud entry point and bot first. Require fresh evidence of completed handler and API shutdown before terminating the idle legacy process. Require an exclusive expiring lock, no queued or failed work, paired write receipts and no pending database transaction. Never clear or bypass a queue. Require all three processes stopped with automatic restart disabled.
 
 ```bash
 set -euo pipefail
@@ -379,13 +428,14 @@ test "$(grep -c '^[^#].*/opt/budget/.*backup' cron.before)" -eq 1
 sed '/^[^#].*\/opt\/budget\/.*backup/s/^/# familybudget freeze /' cron.before > cron.fenced
 crontab cron.fenced
 crontab -l | cmp - cron.fenced
+date -u +%FT%TZ
 python3 -B bin/drain.py --cloud-freeze /var/tmp/familybudget-transfer/release-state
 SH
 ssh ikenibornbudget 'docker inspect familybudget-backend familybudget-bot familybudget-traefik --format "{{.Name}} {{.State.Running}} {{.HostConfig.RestartPolicy.Name}}"'
 KEY="rollback/$(date -u +%Y%m%d_%H%M%S)-$(openssl rand -hex 4)"
 ```
 
-4. **Keep the new rollback key.** Repeat step 2 of the isolated rehearsal with this key. Require the frozen local and independently fetched sets to agree. Leave the cloud files and databases intact. Use a fresh production generation. The initial operation compares the two sets, restores the local set and runs Alembic. Require phase `prepared` and the same approval.
+5. **Keep the new rollback key.** Repeat step 2 of the isolated rehearsal with this key. Require the frozen local and independently fetched sets to agree. Leave the cloud files and databases intact. Use a fresh production generation. The initial operation compares the two sets, restores the local set and runs Alembic. Require phase `prepared` and the same approval.
 
 ```bash
 time ssh framework "sudo -n python3 -B /opt/familybudget-prod/bin/deploy.py --prepare-initial '$SHA' '$KEY'"
@@ -393,29 +443,16 @@ ssh framework 'sudo -n jq -er .phase /opt/familybudget-prod/release-state/releas
 ssh framework 'sudo -n python3 -B /opt/familybudget-prod/bin/deploy.py --check'
 ```
 
-5. Recheck elapsed time against the agreed rollback point. Set HOME_IP from the reserved public ingress. Update only the approved A record. Repeat both authoritative checks. Install the exact-host router only after both point to Mini PC. Verify [HTTP-01](https://letsencrypt.org/docs/challenge-types/#http-01-challenge) from outside the LAN. Keep ingress closed during issuance. Never copy the cloud key or edit ACME storage.
-6. Stop if the certificate is missing, untrusted or for a different hostname. Check the origin from Framework. Require a gateway error through the closed tunnel. The activation command persists the write boundary before starting the scheduler. From that point onwards, use the post-activation path even if a browser has not connected.
+6. Compare the prepared database and uploads with the frozen set. Confirm that the cloud is still fenced. Repeat both authoritative checks and the closed-tunnel probes from steps 1 and 2, excluding the stopped cloud health check. Recheck elapsed time against the agreed rollback point. If a check fails or 20 minutes elapse before activation, keep Framework fenced. Verify exclusive ownership before using the approved backout. The activation command persists the write boundary before starting the scheduler. From that point onwards, use the post-activation path even if a browser has not connected.
 
 ```bash
 set -euo pipefail
-ssh minipc 'sudo -n bash -s' <<'SH'
-set -eu
-cd /opt/minipc-traefik
-test ! -e conf.d/fb-prod.yml
-install -m 600 .fb-prod/fb-client.pem .fb-prod/fb-client.key .fb-prod/fb-ca.pem conf.d/
-install -m 600 .fb-prod/fb-prod.yml .fb-prod/activate.yml
-mv .fb-prod/activate.yml conf.d/fb-prod.yml
-SH
-openssl s_client -connect "$HOME_IP:443" -servername fb.ikeniborn.ru -verify_hostname fb.ikeniborn.ru -verify_return_error </dev/null
-```
-
-Wait for a trusted certificate. Repeat only the certificate probe while the approved window permits. Confirm the tunnel remains closed.
-
-```bash
+ssh framework "sudo -n python3 -B /opt/familybudget-prod/bin/backup.py compare '$KEY' familybudget-prod-postgres-1 --fetched"
 ssh framework "sudo -n python3 -B /opt/familybudget-prod/bin/deploy.py --activate-initial '$SHA'"
 ssh framework 'sudo -n jq "{phase,decision,notified}" /opt/familybudget-prod/release-state/release.json'
 curl -fsS https://fb.ikeniborn.ru/ready | jq -e '.ready and .checks.database and .checks.redis'
-curl -fsS https://fb.ikeniborn.ru/health | jq -e '.status == "healthy"'
+curl -fsS https://fb.ikeniborn.ru/health | jq -e --arg version "$(jq -er .version <<<"$RELEASE")" '.status == "healthy" and .version == $version'
+date -u +%FT%TZ
 ssh framework 'docker ps --filter label=com.docker.compose.project=familybudget-prod --format "{{.Names}} {{.Status}} {{.Ports}}"'
 ```
 
@@ -453,7 +490,7 @@ ssh framework 'sudo -n jq "{phase,failed_phase,starting:.starting.prod_sha,curre
 
 ### Before the first activation
 
-Require an approved backout. Confirm Framework has never started its backend on the new generation. Stop the dedicated ingress and keep both timers and writers disabled. Withdraw only the production router and restore the previous A record if changed. Require the original cloud database, uploads and cache to be healthy. If the freeze was partial, reconcile actual processes before issuing any start command. Never start a second bot.
+Require an approved backout. Confirm Framework has never started its backend on the new generation. Stop the dedicated ingress and keep both timers and writers disabled. Require the original cloud database, uploads and cache to be healthy. If the freeze was partial, reconcile actual processes before issuing any start command. Never start a second bot. Use the commands below only after a complete freeze.
 
 ```bash
 ssh ikenibornbudget 'sudo -n bash -s' <<'SH'
@@ -467,7 +504,7 @@ docker inspect familybudget-backend familybudget-bot familybudget-traefik --form
 SH
 ```
 
-Require the fixed bot digest and fresh polling evidence. Verify cloud TLS, readiness, Telegram and data. Compare the saved root crontab with the fenced version before restoring it. Restore the recorded restart policies only after confirming exclusive cloud ownership.
+Require the fixed bot digest and fresh polling evidence. Verify cloud TLS by the saved address with the production hostname. Check readiness, Telegram and data. Confirm exclusive cloud ownership. Ask the owner to restore the previous A record. Verify both authorities and withdraw only fb-prod.yml. Allow for cached answers during reversal. Compare the saved root crontab with the fenced version before restoring it. Restore the recorded restart policies last.
 
 ```bash
 ssh ikenibornbudget 'sudo -n bash -s' <<'SH'
@@ -558,4 +595,4 @@ docker compose up -d --no-deps --no-build --pull never --wait bot
 SH
 ```
 
-4. Verify the cloud origin with its trusted certificate and the latest accepted records before routing users back. Restore the approved A record and withdraw only fb-prod.yml. Recheck both authorities, HTTPS, WebSocket delivery and polling. Point backup operations at the fresh recovery project. Keep the old scheduled job disabled until its target matches the active generation. Preserve the recovery sets and original volumes for the owner. Never retire the cloud automatically.
+4. Verify the cloud origin with its trusted certificate and the latest accepted records before routing users back. Ask the owner to restore the approved A record. Withdraw only fb-prod.yml. Recheck both authorities, HTTPS, WebSocket delivery and polling. Point backup operations at the fresh recovery project. Keep the old scheduled job disabled until its target matches the active generation. Preserve the recovery sets and original volumes for the owner. Never retire the cloud automatically.
