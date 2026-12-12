@@ -1,5 +1,11 @@
 # Backup & Restore - Family Budget
 
+## Framework production
+
+Use the [Framework production runbook](FRAMEWORK_PRODUCTION.md) for the Framework stack. Its system timer captures PostgreSQL and uploads under a shared deployment lock. Verify the local set and the Mini PC MinIO download independently. Restore only into empty storage. After backend activation, recover from the newest frozen generation.
+
+The commands below apply to the legacy cloud installation under `/opt/budget`. Never run its restore script against the Framework project.
+
 **Содержание:**
 - [Быстрый старт](#быстрый-старт) - команды без объяснений
 - [Локальный бэкап](#локальный-бэкап) - ручное создание

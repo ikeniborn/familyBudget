@@ -1,104 +1,22 @@
-name: Deploy to Production
-
-# Delivers code/config changes to budget-prod without rebuilding Docker images.
-# Images are pulled from GHCR according to IMAGE_VERSIONS.json (versions set by build-and-push.yml).
-#
-# Required secrets:
-#   PROD_SERVER_HOST, PROD_SERVER_USER, PROD_SERVER_SSH_KEY, PROD_SERVER_SSH_PORT
-#   PROD_TELEGRAM_CHAT_ID, PROD_TELEGRAM_BOT_TOKEN
+name: Authorize Framework production release
 
 on:
   workflow_dispatch:
 
-concurrency:
-  group: deploy-prod
-  cancel-in-progress: false
+permissions: {}
 
 jobs:
-  deploy-prod:
-    name: Deploy to budget-prod
+  authorize:
+    name: Authorize production ${{ github.sha }}
+    if: >-
+      github.repository == 'ikeniborn/familyBudget' &&
+      github.ref == 'refs/heads/prod' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner
     runs-on: ubuntu-latest
-
+    timeout-minutes: 2
     steps:
-      - name: Notify started (Telegram)
-        continue-on-error: true
-        uses: appleboy/telegram-action@master
-        with:
-          to: ${{ secrets.PROD_TELEGRAM_CHAT_ID }}
-          token: ${{ secrets.PROD_TELEGRAM_BOT_TOKEN }}
-          message: |
-            🚀 Deploy to prod started
-
-            Commit: ${{ github.event.head_commit.message }}
-            Author: ${{ github.actor }}
-            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-
-      - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.PROD_SERVER_HOST }}
-          username: ${{ secrets.PROD_SERVER_USER }}
-          key: ${{ secrets.PROD_SERVER_SSH_KEY }}
-          port: ${{ secrets.PROD_SERVER_SSH_PORT }}
-          command_timeout: 30m
-          script: |
-            set -e
-
-            echo "📥 Pulling latest code..."
-            cd ~/familyBudget
-            git fetch origin
-            git pull origin prod
-
-            echo "🔄 Syncing deploy scripts to /opt/budget..."
-            # Sync scripts before running deploy.sh to avoid using stale scripts.
-            # sudo: /opt/budget and .env are root-owned.
-            sudo rsync -a --delete scripts/ /opt/budget/scripts/
-            sudo cp deploy.sh /opt/budget/deploy.sh
-            sudo cp IMAGE_VERSIONS.json /opt/budget/IMAGE_VERSIONS.json
-            sudo cp VERSION /opt/budget/VERSION
-            for f in docker-compose*.yml; do
-              [ -f "$f" ] && sudo cp "$f" /opt/budget/
-            done
-
-            echo "🐳 Deploying with existing registry images..."
-            # --profile was removed from deploy.sh (profile auto-detected from .env);
-            # mirror sync forces full recreate with --remove-orphans, which is what
-            # retires the nginx container when Traefik takes over 80/443.
-            sudo bash -c 'cd /opt/budget && ./deploy.sh --use-registry --sync-mode mirror --cleanup-mode smart --repo-dir /home/ikeniborn/familyBudget'
-
-            echo "⏳ Waiting for services to stabilize..."
-            sleep 15
-
-            echo "🏥 Health checks..."
-            curl -sf http://localhost:8000/health || { echo "❌ Backend health check failed"; exit 1; }
-            curl -sf -o /dev/null http://localhost:80 || { echo "❌ Proxy (Traefik) health check failed"; exit 1; }
-
-            echo "✅ Deploy complete!"
-            docker ps --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'
-
-      - name: Notify success (Telegram)
-        if: success()
-        continue-on-error: true
-        uses: appleboy/telegram-action@master
-        with:
-          to: ${{ secrets.PROD_TELEGRAM_CHAT_ID }}
-          token: ${{ secrets.PROD_TELEGRAM_BOT_TOKEN }}
-          message: |
-            ✅ Deploy to prod completed
-
-            Version: ${{ github.ref_name }}
-            Commit: ${{ github.event.head_commit.message }}
-            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-
-      - name: Notify failure (Telegram)
-        if: failure()
-        continue-on-error: true
-        uses: appleboy/telegram-action@master
-        with:
-          to: ${{ secrets.PROD_TELEGRAM_CHAT_ID }}
-          token: ${{ secrets.PROD_TELEGRAM_BOT_TOKEN }}
-          message: |
-            ❌ Deploy to prod FAILED
-
-            Commit: ${{ github.event.head_commit.message }}
-            Logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      - name: Record the owner's decision
+        run: |
+          echo "Authorized production revision $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
+          echo "Framework verifies the release and reports the installation result separately." >> "$GITHUB_STEP_SUMMARY"

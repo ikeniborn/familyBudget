@@ -59,35 +59,24 @@ async def main():
         # Setup signal handlers for graceful shutdown
         loop = asyncio.get_running_loop()
 
-        def signal_handler(sig):
-            logger.info(f"Received signal {sig}, initiating shutdown...")
-            asyncio.create_task(shutdown(bot_app))
-
-        # Register signal handlers (Unix only)
+        # Coalesce repeated signals and let the main task await cleanup.
+        stop_requested = asyncio.Event()
         if sys.platform != "win32":
             for sig in (signal.SIGTERM, signal.SIGINT):
-                loop.add_signal_handler(sig, lambda s=sig: signal_handler(s))
+                loop.add_signal_handler(sig, stop_requested.set)
 
         # Start bot
         await bot_app.start()
 
-        # Keep bot running
         logger.info("Bot is running. Press Ctrl+C to stop.")
-
-        # Wait indefinitely (until shutdown signal)
-        await asyncio.Event().wait()
-
-    except ValueError as e:
-        logger.error(f"Configuration error: {e}")
-        sys.exit(1)
-
-    except KeyboardInterrupt:
-        logger.info("Received keyboard interrupt")
-        bot_app = get_bot_app()
-        await shutdown(bot_app)
+        try:
+            await stop_requested.wait()
+        finally:
+            await shutdown(bot_app)
 
     except Exception as e:
-        logger.error(f"Unexpected error: {e}", exc_info=True)
+        # Telegram exceptions may include the bot token or a proxy URL.
+        logger.error("Bot lifecycle failed: %s", type(e).__name__)
         sys.exit(1)
 
 
@@ -102,7 +91,7 @@ def run():
     except KeyboardInterrupt:
         logger.info("Bot stopped by user")
     except Exception as e:
-        logger.error(f"Fatal error: {e}", exc_info=True)
+        logger.error("Fatal error: %s", type(e).__name__)
         sys.exit(1)
 
 

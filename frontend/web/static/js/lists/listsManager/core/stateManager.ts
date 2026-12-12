@@ -358,7 +358,7 @@ export async function loadShoppingListItems(listId: number): Promise<void> {
     let offset = 0;
     let total: number | null = null;
 
-    while (true) {
+    for (;;) {
       const params = new URLSearchParams({
         shopping_list_id: String(listId),
         limit: String(pageSize),

@@ -1,0 +1,113 @@
+name: familybudget-prod
+
+x-application: &application
+  API_INTERNAL_KEY: ${API_INTERNAL_KEY:?Set the production internal key}
+  DOMAIN: fb.ikeniborn.ru
+  TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Set the production bot token}
+  TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:?Set the production bot username}
+  TELEGRAM_PROXY_URL: http://${MINIPC_LAN_IP:?Set the Mini PC LAN address}:18888
+  TZ: ${SYSTEM_TIMEZONE:-Europe/Moscow}
+  PYTHONDONTWRITEBYTECODE: "1"
+
+services:
+  postgres:
+    image: ${POSTGRESQL_IMAGE:?Set the PostgreSQL digest}
+    restart: unless-stopped
+    mem_limit: 2g
+    cpus: 2.0
+    environment:
+      POSTGRES_DB: familybudget
+      POSTGRES_USER: familybudget
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a database password}
+      POSTGRES_INITDB_ARGS: --encoding=UTF-8 --lc-collate=C --lc-ctype=C
+    command: [postgres, -c, max_locks_per_transaction=256, -c, shared_preload_libraries=pg_stat_statements,
+              -c, pg_stat_statements.track=all, -c, shared_buffers=256MB]
+    volumes:
+      - ./data/${DATA_GENERATION:-initial}/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -h, "127.0.0.1", -U, familybudget, -d, familybudget]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: ${REDIS_IMAGE:?Set the Redis digest}
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 0.5
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?Set a cache password}
+    command: [redis-server, --maxmemory, 256mb, --maxmemory-policy, allkeys-lru,
+              --appendonly, "yes", --appendfsync, everysec, --requirepass, "${REDIS_PASSWORD}"]
+    volumes:
+      - ./data/${DATA_GENERATION:-initial}/redis:/data
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    image: ${BACKEND_IMAGE:?Set the backend digest}
+    restart: "no"
+    stop_grace_period: 60s
+    mem_limit: 2g
+    cpus: 2.0
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:?Reserve the loopback port}:8000"
+    environment:
+      <<: *application
+      APP_ENV: production
+      DEBUG: "false"
+      VERSION: ${VERSION:-}
+      DATABASE_URL: postgresql+asyncpg://familybudget:${POSTGRES_PASSWORD}@postgres:5432/familybudget
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: familybudget
+      DB_USER: familybudget
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?Preserve the production JWT secret}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      JWT_EXPIRE_DAYS: ${JWT_EXPIRE_DAYS:-7}
+      ADMIN_TELEGRAM_ID: ${ADMIN_TELEGRAM_ID:?Set the administrator ID}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      CORS_ORIGINS: '["https://fb.ikeniborn.ru","https://web.telegram.org","https://oauth.telegram.org"]'
+      WORKERS: ${WORKERS:-2}
+      SYSTEM_TIMEZONE: ${SYSTEM_TIMEZONE:-Europe/Moscow}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      WRITE_BEHIND_ENABLED: ${WRITE_BEHIND_ENABLED:-true}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:?Preserve the production VAPID private key}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:?Preserve the production VAPID public key}
+      VAPID_CONTACT_EMAIL: ${VAPID_CONTACT_EMAIL:?Set the VAPID contact}
+      WEBAUTHN_RP_ID: fb.ikeniborn.ru
+      WEBAUTHN_RP_NAME: ${WEBAUTHN_RP_NAME:-Family Budget}
+      WEBAUTHN_ORIGIN: https://fb.ikeniborn.ru
+    volumes:
+      - ./logs:/app/logs
+      - ./data/${DATA_GENERATION:-initial}/uploads:/app/uploads
+      - ./backups/health:/app/backups:ro
+
+  bot:
+    image: ${BOT_IMAGE:?Set the bot digest}
+    restart: "no"
+    stop_grace_period: 90s
+    mem_limit: 512m
+    cpus: 0.5
+    depends_on:
+      backend: {condition: service_healthy}
+    environment:
+      <<: *application
+      BACKEND_API_URL: http://backend:8000/api/v1
+      USE_WEBHOOK: "false"
+    volumes:
+      - ./logs:/app/logs
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${PROD_SUBNET:?Reserve an isolated Docker subnet}

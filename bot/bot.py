@@ -64,7 +64,7 @@ class BotApplication:
                 )
             else:
                 builder = builder.proxy(proxy_url).get_updates_proxy(proxy_url)
-                logger.info(f"Telegram proxy configured: {proxy_url}")
+                logger.info("Telegram proxy configured")
 
         # Configure application settings
         if self.settings.USE_WEBHOOK:
@@ -163,7 +163,7 @@ class BotApplication:
             update: Telegram update that caused the error
             context: Callback context containing error information
         """
-        logger.error(f"Exception while handling an update: {context.error}", exc_info=context.error)
+        logger.error("Exception while handling an update: %s", type(context.error).__name__)
 
         # Log sanitized update details for debugging (exclude PII/sensitive data)
         if update:
@@ -209,7 +209,7 @@ class BotApplication:
             logger.info(f"Menu Button configured successfully: {webapp_url}")
 
         except Exception as e:
-            logger.error(f"Failed to setup Menu Button: {e}")
+            logger.error("Failed to setup Menu Button: %s", type(e).__name__)
             # Don't raise - this is not critical for bot operation
             # Bot can still work with commands even if Menu Button setup fails
 
@@ -257,7 +257,7 @@ class BotApplication:
         await self.application.updater.start_polling(
             poll_interval=self.settings.POLL_INTERVAL,
             timeout=self.settings.POLL_TIMEOUT,
-            drop_pending_updates=True
+            drop_pending_updates=False
         )
 
         logger.info("Bot started (polling mode)")
@@ -320,7 +320,7 @@ class BotApplication:
         self.application.run_polling(
             poll_interval=self.settings.POLL_INTERVAL,
             timeout=self.settings.POLL_TIMEOUT,
-            drop_pending_updates=True
+            drop_pending_updates=False
         )
 
 
