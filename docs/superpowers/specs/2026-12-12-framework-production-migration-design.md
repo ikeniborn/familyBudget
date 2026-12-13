@@ -1,6 +1,6 @@
 ---
 review:
-  spec_hash: "859a35a5bf77c9bb"
+  spec_hash: "3b5382ac3fbce515"
   last_run: 2026-12-12
   phases:
     structure: { status: passed }
@@ -41,9 +41,9 @@ Separate application settings from backup credentials. Restrict local configurat
 
 Keep Mini PC Traefik as the only public entry point. Add a namespaced dynamic file for the exact production hostname. Preserve the four routes in `traefik/conf.d/app.yml.tmpl`, including WebSocket timeouts, Telegram framing, static caching, compression and the request limit. Leave the test route, shared entry points and ACME store intact.
 
-Use a separate stunnel service on Framework to forward the protected LAN connection to the loopback backend. Restrict its listener to the reserved LAN address and allow only Mini PC through a dedicated host rule. Require the Mini PC client certificate. Configure both Traefik transports with the client certificate, the trusted server certificate authority and a verified server name. Keep the existing stunnel service unchanged. Record certificate expiry and the rotation procedure. Require approval before changing shared host policy.
+Use a separate stunnel service on Framework to forward the protected LAN connection to the loopback backend. Bind the TLS listener only to the reserved LAN address. The owner requires an open LAN and unchanged host firewall rules. LAN clients can reach the TCP listener. Pin the Mini PC client certificate in stunnel. Reject a missing or untrusted certificate before forwarding HTTP. Configure both Traefik transports with the client certificate, the trusted server certificate authority and a verified server name. Keep the existing stunnel service unchanged. Record certificate expiry and the rotation procedure.
 
-The owner chose [HTTP-01](https://letsencrypt.org/docs/challenge-types/#http-01-challenge) after the A record changes and accepts an HTTPS interruption. Mini PC currently serves its default certificate for this hostname. Keep the tunnel closed until TLS and private checks pass. Use the existing resolver after public DNS points to Mini PC. Verify port 80 reachability, both authoritative answers and any AAAA record. On failure, hold traffic and apply R7. Do not copy the cloud key or edit ACME storage.
+The owner chose [HTTP-01](https://letsencrypt.org/docs/challenge-types/#http-01-challenge) after the A record changes and accepts an HTTPS interruption. Verify port 80, both authoritative answers and the absence of an unexpected AAAA record. Use the existing resolver and the permanent production router. The owner declined temporary forwarding to the cloud. Require trusted TLS and a gateway error while the tunnel is closed. Keep it closed through the private checks. On failure, hold traffic and apply R7. Do not copy the cloud key or edit ACME storage.
 
 Set `TELEGRAM_PROXY_URL` for the backend and bot to the same operator-supplied Mini PC `outbound-proxy` LAN endpoint. Use the application-specific clients for all Bot API and file calls, including both bot request transports. Route the deployment reporter through that proxy too. Reject an empty or unexpected endpoint before launch. Avoid a global proxy setting. Preserve the separate Mini PC test bridge.
 
@@ -51,7 +51,7 @@ Set `TELEGRAM_PROXY_URL` for the backend and bot to the same operator-supplied M
 
 ## R3. One manual release authorization
 
-Keep the existing `test` build, scans, metadata commit and Mini PC deployment. Replace SSH in `.github/workflows/deploy-prod.yml` with a manual authorization job on `prod`. Bind the successful job name to the exact production SHA. Limit dispatch to the repository owner. Report authorization only in Actions. Installation success comes from Framework.
+Keep the existing `test` build, scans, metadata commit and Mini PC deployment. Verify the exact scanned image and keep all referenced GHCR manifests. Two child manifests for the previous bot were unavailable after a cleanup run. Disable automatic registry deletion and verify that each release digest can be pulled. Preserve the cached recovery images. Replace SSH in `.github/workflows/deploy-prod.yml` with a manual authorization job on `prod`. Bind the successful job name to the exact production SHA. Limit dispatch to the repository owner. Report authorization only in Actions. Installation success comes from Framework.
 
 Use a systemd timer on Framework. Poll the [public Actions API](https://docs.github.com/en/rest/actions/workflow-runs) every five minutes with a request timeout. Skip the remaining requests when the latest dispatch has already been processed. Serialize deployments, recovery and backups with one host lock. Store the last decision and both the current and previous image sets atomically in private state. A failed API call leaves the running release intact. Never infer authorization from a branch update, workflow display title or old cloud job.
 
@@ -65,7 +65,7 @@ Use a systemd timer on Framework. Poll the [public Actions API](https://docs.git
 
 ## R4. Bot handoff and deployment reporting
 
-The current polling paths [discard pending updates](https://docs.python-telegram-bot.org/en/v21.10/telegram.ext.updater.html#telegram.ext.Updater.start_polling). Disable that discard in both startup paths. On SIGTERM or SIGINT, stop accepting updates, finish queued handlers and close the scheduler, application and API client once. Exit through the main coroutine. Keep the backend available until the bot has stopped. Refuse handoff if a handler could still be active. The old cloud process waits indefinitely even after cleanup. Signal it once and verify fresh updater, application and API shutdown evidence before stopping the idle container. Escalate if cleanup cannot be proved.
+The legacy polling paths [discard pending updates](https://docs.python-telegram-bot.org/en/v21.10/telegram.ext.updater.html#telegram.ext.Updater.start_polling). Disable that discard in both startup paths. On SIGTERM or SIGINT, stop accepting updates, finish queued handlers and close the scheduler, application and API client once. Exit through the main coroutine. Keep the backend available until the bot has stopped. Refuse handoff if a handler could still be active. The old cloud process waits indefinitely even after cleanup. Signal it once and verify fresh updater, application and API shutdown evidence before stopping the idle container. Escalate if cleanup cannot be proved.
 
 Rehearse baseline recovery with the current production digests. Ship the bot fix through the next patch release and validate it on test before production. Stage the verified corrected bot for both forward and reverse startup. Never start a second consumer with the production token. Suppress proxy credentials and Bot API tokens in logs.
 
@@ -85,21 +85,23 @@ After plan approval, transfer the production snapshot over SSH into a restricted
 
 ## R6. First cutover
 
-The user approves DNS changes separately, including any TTL decrease. Lower the observed 86400-second TTL to 300 and wait out the previous TTL before changing the address. Obtain explicit downtime approval with the measured estimate, rollback conditions and a 7 to 14 day cloud recovery window. Start the outage clock at the write freeze.
+The registrar panel has no separate TTL control. The owner changed the A record before the write freeze and approved early certificate issuance. Preserve the original address. Record when both authorities confirm the reserved Mini PC address, the 86400-second TTL and no AAAA record. Publish the exact-host router and verify R2 with the tunnel closed. Keep the cloud as the only writer during this step. Do not repeat the DNS change.
+
+Until activation, clients on the new address receive a gateway error. After the freeze, clients with the old address can lose access for the remaining cache lifetime. A DNS reversal carries the same delay. Obtain separate owner approval for the write outage, remaining DNS risk, rollback conditions and a 7 to 14 day cloud recovery period. Report the DNS disruption separately from the measured write outage. Start the outage clock at the write freeze.
 
 1. Verify the candidate, recovery evidence and operator authorization. Freeze competing deployments and backup jobs. Record the original [cloud restart policies](https://docs.docker.com/engine/containers/start-containers-automatically/) and disable automatic writer restarts. Stop public traffic to the old backend and drain the bot.
 2. Wait for write-behind processing. The worker takes a Redis lock before removing a queue item. An empty list alone cannot prove completion. Acquire the same lock with a unique, expiring maintenance owner only with empty pending and failed queues. Check for in-flight transactions and retries. Keep ownership through backend shutdown. Recheck ownership, queues and database sessions after shutdown. Stop on lost ownership or uncertain work.
 3. Capture final PostgreSQL and uploads with all writers stopped. Verify both backup locations. Restore into clean production storage. Keep the rehearsal copy separate. Start Redis with no outstanding jobs. Compare frozen source and destination before migrations. Run Alembic for the authorized images and verify the resulting revision.
-4. Switch only the approved A record. Load the production router and verify HTTP-01 and public TLS. Keep the ingress to the backend closed. Record the activation boundary durably before starting the backend. Its scheduler can write before a browser connects.
+4. Recheck the approved revision, both authoritative answers and trusted public TLS with the tunnel closed. Confirm the cloud remains fenced. Check elapsed time against the agreed rollback point. Record the activation boundary durably before starting the backend. Its scheduler can write before a browser connects.
 5. Verify private health and database and Redis readiness. Open the protected ingress and check the public origin. Start exactly one fixed bot. Check the production flows and health metrics from the intent. Record the time when writes resume. Enable subsequent deployment polling after acceptance.
 
 **Verify.** Rehearse a busy worker, a failed queue, a missing lock, a stale source, TLS failure and a reboot with the old writers fenced. Require at most one writable site throughout. Check for unexpected duplicate records and validate the first accepted write across sessions.
 
 ## R7. Recovery and later releases
 
-Before backend activation, leave the original cloud database and uploads untouched. On an approved rollback, fence Framework, restore the previous route and DNS as applicable, and revive the original application with the corrected bot. Confirm health and exclusive writer ownership.
+Before backend activation, leave the original cloud database and uploads untouched. On an approved rollback, fence Framework and confirm that it never started a writer. Revive the cloud application with the corrected bot. Confirm health and exclusive writer ownership before asking the owner to restore the previous A record. Verify both authorities and account for cached answers. Withdraw only the production router under the approved rollback. Never enable temporary cloud forwarding.
 
-From the activation boundary onwards, assume Framework has accepted writes. Stop intake, repeat the drain and transfer the latest verified database and files back to separate cloud storage. Use compatible verified images. Reconcile both sides before enabling cloud writers or routing traffic back. Preserve the existing cloud volumes. If source state or recovery integrity is uncertain, keep writes closed and escalate. A DNS change alone cannot recover new writes.
+From the activation boundary onwards, assume Framework has accepted writes. Stop intake, keep the cloud fenced and obtain a separate reverse-transfer window. Repeat the drain and transfer the latest verified database and files back to separate cloud storage. Use compatible verified images. Reconcile both sides before enabling cloud writers or routing traffic back. Preserve the existing cloud volumes. If source state or recovery integrity is uncertain, keep writes closed and escalate. A DNS change alone cannot recover new writes.
 
 For later approved releases, close the tunnel, drain writers, capture a backup and run the same migration and activation checks locally. Use durable phases for quiescing, backup, migration, activation, active and blocked states. Before activation, recover a failed migration from the matching verified backup and previous images. After activation, preserve new writes and block automatic restoration. On restart, resume only an unambiguous active release. Leave interrupted transitions blocked for reconciliation. Require a fresh owner decision to retry a failed candidate. An unchanged, already applied release must stay live.
 
