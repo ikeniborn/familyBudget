@@ -39,6 +39,12 @@ logger = logging.getLogger(__name__)
 
 MAX_FILTER_ARTICLES = 20
 BREAKDOWN_LIMIT = 15
+# Gufo rejects response_format. Both names use the JSON prompt and the same scope parser.
+_PROMPT_ONLY_JSON_MODELS = {
+    "qwen4-35b-a3b-dflash2-256k",
+    "gufo-qwen4-35b-a3b-udq4kxl-mmbf16",
+}
+
 # Tool intents (ai-analytics-chat-tool-intents): the scope model classifies
 # the question, the backend computes the matching aggregate. Unknown values
 # fall back to "totals" so existing questions keep working.
@@ -438,10 +444,11 @@ async def answer_question(
     valid_cost_center_ids = {c["id"] for c in cost_centers}
     today = date.today()
     client = AIProviderClient(settings.endpoint_url, settings.api_token)
+    model = settings.model_text or ""
 
     # Step 1: question -> scope.
     scope_content = await client.chat_completions(
-        model=settings.model_text or "",
+        model=model,
         messages=[
             {
                 "role": "system",
@@ -449,7 +456,7 @@ async def answer_question(
             },
             {"role": "user", "content": question},
         ],
-        response_format={"type": "json_object"},
+        response_format=None if model in _PROMPT_ONLY_JSON_MODELS else {"type": "json_object"},
         # Reasoning models (qwen3 thinking) spend a large token budget inside
         # <think> before emitting the JSON scope; 1536 was exhausted mid-think,
         # leaving an unclosed block that _strip_think reduced to "" -> a 422
@@ -597,7 +604,7 @@ async def answer_question(
 
     # Step 3: grounded answer.
     answer = await client.chat_completions(
-        model=settings.model_text or "",
+        model=model,
         messages=[
             {"role": "system", "content": _ANSWER_SYSTEM_PROMPT},
             {
