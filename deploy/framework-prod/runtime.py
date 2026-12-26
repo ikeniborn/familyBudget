@@ -59,13 +59,20 @@ def check_responses(ready, health, version):
         raise RuntimeError("Unexpected release or unhealthy dependencies")
 
 
+class TelegramNetworkError(RuntimeError):
+    """The in-container getMe request failed at the transport layer."""
+
+
 TELEGRAM_PROBE = """
 import httpx, os, sys
 env = os.environ
 if env["TELEGRAM_PROXY_URL"] != sys.argv[1]:
     sys.exit(1)
 with httpx.Client(proxy=sys.argv[1], trust_env=False, timeout=10) as client:
-    result = client.get("https://api.telegram.org/bot" + env["TELEGRAM_BOT_TOKEN"] + "/getMe")
+    try:
+        result = client.get("https://api.telegram.org/bot" + env["TELEGRAM_BOT_TOKEN"] + "/getMe")
+    except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError, httpx.ProxyError):
+        sys.exit(75)
     if result.status_code != 200 or not result.json().get("ok"):
         sys.exit(1)
 """
@@ -131,8 +138,13 @@ class Runtime:
         self.up("bot", images=images)
 
     def check_telegram(self, service):
-        self.compose("exec", "-T", service, "/usr/bin/python3.11", "-c", TELEGRAM_PROBE,
-                     self.proxy, timeout=30)
+        try:
+            self.compose("exec", "-T", service, "/usr/bin/python3.11", "-c", TELEGRAM_PROBE,
+                         self.proxy, timeout=30)
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode == 75 and TELEGRAM_PROBE in exc.cmd:
+                raise TelegramNetworkError() from exc
+            raise
 
     def check_bot(self):
         cid = self.compose("ps", "-q", "bot", capture_output=True, text=True).stdout.strip()

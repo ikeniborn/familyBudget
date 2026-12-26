@@ -16,13 +16,13 @@ from __future__ import annotations
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from typing import Any
-from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
 from pydantic import BaseModel
 
 from backend.app.core.json_utils import (
+    ORJSONResponse,
     default_serializer,
     dumps,
     dumps_for_cache,
@@ -425,7 +425,6 @@ class TestEdgeCases:
 
     def test_large_numbers(self) -> None:
         """Large numbers within 64-bit range should serialize correctly."""
-        # orjson only supports integers within 64-bit range
         data = {
             "big_int": 10**18,  # Within 64-bit signed range
             "big_float": 1.23e50,
@@ -551,148 +550,36 @@ class TestCustomDefault:
         assert parsed["item"] == {"custom": "test_value"}
 
 
-# ===== TestStdlibFallback =====
+class TestStandardJSON:
+    def test_backend_does_not_activate_optional_orjson(self) -> None:
+        assert is_orjson_available() is False
 
+    def test_compact_utf8_response_and_cache_key(self) -> None:
+        data = {"name": "Кофе", "amount": Decimal("99.50")}
+        response = ORJSONResponse(data)
+        assert response.body == '{"name":"Кофе","amount":99.5}'.encode()
+        assert response.headers["content-type"] == "application/json"
+        assert dumps_for_cache(data) == '{"amount":99.5,"name":"Кофе"}'
+        assert loads(response.body) == {"name": "Кофе", "amount": 99.5}
 
-class TestStdlibFallback:
-    """Test stdlib json fallback when orjson is unavailable."""
+    def test_response_special_types(self) -> None:
+        data = {
+            "id": UUID("12345678-1234-5678-1234-567812345678"),
+            "timestamp": datetime(2024, 1, 15, 10, 30),
+        }
+        assert loads(ORJSONResponse(data).body) == {
+            "id": "12345678-1234-5678-1234-567812345678",
+            "timestamp": "2024-01-15T10:30:00",
+        }
 
-    def test_dumps_with_stdlib_fallback(self) -> None:
-        """dumps() should work with stdlib json when orjson unavailable."""
-        import backend.app.core.json_utils as json_utils
+    @pytest.mark.parametrize("value", ["NaN", "Infinity", "-Infinity"])
+    def test_invalid_numeric_constants(self, value: str) -> None:
+        with pytest.raises(ValueError, match="Invalid JSON"):
+            loads(value)
 
-        # Save original values
-        original_available = json_utils._ORJSON_AVAILABLE
-        original_json_stdlib = json_utils._json_stdlib
+    def test_invalid_utf8(self) -> None:
+        with pytest.raises(ValueError, match="Invalid JSON"):
+            loads(b'"\xff"')
 
-        try:
-            # Mock orjson unavailable
-            import json
-
-            json_utils._ORJSON_AVAILABLE = False
-            json_utils._json_stdlib = json
-
-            data = {"name": "test", "value": 123}
-            result = dumps(data)
-
-            assert isinstance(result, str)
-            assert "name" in result
-            assert "test" in result
-        finally:
-            # Restore original values
-            json_utils._ORJSON_AVAILABLE = original_available
-            json_utils._json_stdlib = original_json_stdlib
-
-    def test_loads_with_stdlib_fallback(self) -> None:
-        """loads() should work with stdlib json when orjson unavailable."""
-        import backend.app.core.json_utils as json_utils
-
-        original_available = json_utils._ORJSON_AVAILABLE
-        original_json_stdlib = json_utils._json_stdlib
-
-        try:
-            import json
-
-            json_utils._ORJSON_AVAILABLE = False
-            json_utils._json_stdlib = json
-
-            json_str = '{"name": "test", "value": 123}'
-            result = loads(json_str)
-
-            assert result == {"name": "test", "value": 123}
-        finally:
-            json_utils._ORJSON_AVAILABLE = original_available
-            json_utils._json_stdlib = original_json_stdlib
-
-    def test_stdlib_fallback_with_special_types(self) -> None:
-        """stdlib fallback should handle Decimal, datetime, UUID via default serializer."""
-        import backend.app.core.json_utils as json_utils
-
-        original_available = json_utils._ORJSON_AVAILABLE
-        original_json_stdlib = json_utils._json_stdlib
-
-        try:
-            import json
-
-            json_utils._ORJSON_AVAILABLE = False
-            json_utils._json_stdlib = json
-
-            data = {
-                "amount": Decimal("99.99"),
-                "timestamp": datetime(2024, 1, 15, 10, 30),
-                "id": UUID("12345678-1234-5678-1234-567812345678"),
-            }
-            result = dumps(data)
-            parsed = loads(result)
-
-            assert parsed["amount"] == 99.99
-            assert parsed["timestamp"] == "2024-01-15T10:30:00"
-            assert parsed["id"] == "12345678-1234-5678-1234-567812345678"
-        finally:
-            json_utils._ORJSON_AVAILABLE = original_available
-            json_utils._json_stdlib = original_json_stdlib
-
-    def test_stdlib_fallback_invalid_json_raises_valueerror(self) -> None:
-        """stdlib fallback should raise ValueError for invalid JSON."""
-        import backend.app.core.json_utils as json_utils
-
-        original_available = json_utils._ORJSON_AVAILABLE
-        original_json_stdlib = json_utils._json_stdlib
-
-        try:
-            import json
-
-            json_utils._ORJSON_AVAILABLE = False
-            json_utils._json_stdlib = json
-
-            with pytest.raises(ValueError, match="Invalid JSON"):
-                loads("not valid json")
-        finally:
-            json_utils._ORJSON_AVAILABLE = original_available
-            json_utils._json_stdlib = original_json_stdlib
-
-    def test_stdlib_fallback_sort_keys(self) -> None:
-        """stdlib fallback should support sort_keys."""
-        import backend.app.core.json_utils as json_utils
-
-        original_available = json_utils._ORJSON_AVAILABLE
-        original_json_stdlib = json_utils._json_stdlib
-
-        try:
-            import json
-
-            json_utils._ORJSON_AVAILABLE = False
-            json_utils._json_stdlib = json
-
-            data1 = {"z": 1, "a": 2}
-            data2 = {"a": 2, "z": 1}
-
-            result1 = dumps(data1, sort_keys=True)
-            result2 = dumps(data2, sort_keys=True)
-
-            assert result1 == result2
-        finally:
-            json_utils._ORJSON_AVAILABLE = original_available
-            json_utils._json_stdlib = original_json_stdlib
-
-    def test_stdlib_fallback_indent(self) -> None:
-        """stdlib fallback should support indent (pretty-print)."""
-        import backend.app.core.json_utils as json_utils
-
-        original_available = json_utils._ORJSON_AVAILABLE
-        original_json_stdlib = json_utils._json_stdlib
-
-        try:
-            import json
-
-            json_utils._ORJSON_AVAILABLE = False
-            json_utils._json_stdlib = json
-
-            data = {"name": "test"}
-            result = dumps(data, indent=True)
-
-            assert "\n" in result
-            assert "  " in result  # 2-space indentation
-        finally:
-            json_utils._ORJSON_AVAILABLE = original_available
-            json_utils._json_stdlib = original_json_stdlib
+    def test_pretty_print(self) -> None:
+        assert dumps({"name": "test"}, indent=True) == '{\n  "name": "test"\n}'
