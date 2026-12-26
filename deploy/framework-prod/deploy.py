@@ -168,14 +168,21 @@ class Deployment:
             finally:
                 Path(tmp.name).unlink(missing_ok=True)
 
-    def report(self, status, sha, message=None, **fields):
+    def report(self, status, sha, detail=None):
+        # Release decisions can arrive between two polls of the same incident.
+        monitoring = status in ("unhealthy", "recovered")
+        fields = {}
+        if monitoring:
+            fields.update(unhealthy=status == "unhealthy", monitor_detail=detail, monitor_pending=True)
         self.save(self.data["phase"], decision=status, decision_sha=sha, notified=False, **fields)
         try:
-            self.runtime.notify(message or status, sha)
+            self.runtime.notify(f"{status}: {detail}" if monitoring else status, sha)
         except Exception:
             print("Notification failed. The private journal retains the decision.", file=sys.stderr)
         else:
-            self.save(self.data["phase"], notified=True)
+            if monitoring:
+                fields["monitor_pending"] = False
+            self.save(self.data["phase"], notified=True, **fields)
 
     def _active(self):
         if self.data["phase"] != "active":
@@ -208,11 +215,11 @@ class Deployment:
         sha = current["prod_sha"]
         if failures:
             detail = ", ".join(failures.get(name, f"{name} OK") for name in ("bot", "site"))
-            if self.data.get("monitor_detail") != detail or not self.data.get("notified"):
-                self.report("unhealthy", sha, f"unhealthy: {detail}", unhealthy=True, monitor_detail=detail)
+            if self.data.get("monitor_detail") != detail or self.data.get("monitor_pending"):
+                self.report("unhealthy", sha, detail)
             raise RuntimeError("Active release check failed")
-        if self.data.get("unhealthy") or (self.data.get("decision") == "recovered" and not self.data.get("notified")):
-            self.report("recovered", sha, "recovered: bot and site OK", unhealthy=False, monitor_detail=None)
+        if self.data.get("unhealthy") or self.data.get("monitor_pending"):
+            self.report("recovered", sha, "bot and site OK")
 
     def poll(self):
         current = self._active()
@@ -337,7 +344,7 @@ class Deployment:
         self.runtime.start_bot(release["images"])
         self.runtime.check_bot()
         self.save("active", current=release, previous=previous, candidate=None, starting=None,
-                  unhealthy=False, monitor_detail=None, failed_phase=None)
+                  unhealthy=False, monitor_detail=None, monitor_pending=False, failed_phase=None)
 
     def resume(self) -> None:
         current = self._active()

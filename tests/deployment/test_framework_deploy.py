@@ -275,6 +275,41 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(self.host.notify.call_count, 2)
         self.assertTrue(self.journal()["notified"])
 
+    def test_blocked_release_does_not_change_monitor_delivery(self):
+        from deploy import Deployment
+        run = self.host.latest.return_value
+        self.host.resolve.side_effect = ValueError("unverified")
+        for recovering in (False, True):
+            for delivered in (False, True):
+                with self.subTest(recovering=recovering, delivered=delivered):
+                    self.host.path.unlink()
+                    Deployment(self.host).save("active", current=OLD, generation="original",
+                                               last=[1, 1], unhealthy=recovering)
+                    self.host.latest.side_effect = [None, run, None]
+                    self.host.check_public_health.side_effect = None if recovering else TimeoutError()
+                    self.host.notify.reset_mock()
+                    self.host.notify.side_effect = [None, TimeoutError()] if delivered else [TimeoutError(), None, None]
+
+                    def poll():
+                        if recovering:
+                            Deployment(self.host).poll()
+                        else:
+                            with self.assertRaises(RuntimeError):
+                                Deployment(self.host).poll()
+
+                    poll()
+                    with self.assertRaises(ValueError):
+                        Deployment(self.host).poll()
+                    self.assertEqual(self.journal()["decision"], "blocked")
+                    self.assertEqual(self.journal()["notified"], not delivered)
+                    poll()
+                    message = "recovered: bot and site OK" if recovering else "unhealthy: bot OK, site check failed"
+                    alert = call(message, OLD["prod_sha"])
+                    expected = [alert, call("blocked", NEW["prod_sha"])]
+                    if not delivered:
+                        expected.append(alert)
+                    self.assertEqual(self.host.notify.call_args_list, expected)
+
     def test_invalid_dispatch_reports_the_candidate_and_does_not_repeat(self):
         self.host.resolve.side_effect = ValueError("unverified")
         with self.assertRaises(ValueError):
