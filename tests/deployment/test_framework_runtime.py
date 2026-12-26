@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,6 +16,43 @@ sys.path.insert(0, str(DEPLOY))
 PROXY = "http://192.168.10.8:18888"
 IMAGES = {key: f"ghcr.io/ikeniborn/familybudget-{key}@sha256:" + "b" * 64
           for key in ("backend", "bot", "redis", "postgresql")}
+
+
+class TelegramProbeTests(unittest.TestCase):
+    def test_only_transport_errors_request_confirmation(self):
+        import httpx
+        from runtime import TELEGRAM_PROBE
+
+        env = {"TELEGRAM_PROXY_URL": PROXY, "TELEGRAM_BOT_TOKEN": "synthetic"}
+        with patch.dict(os.environ, env), patch.object(sys, "argv", ["probe", PROXY]), \
+                patch.object(httpx, "Client") as client:
+            get = client.return_value.__enter__.return_value.get
+            for error in (httpx.ReadTimeout, httpx.ConnectError, httpx.RemoteProtocolError, httpx.ProxyError):
+                with self.subTest(error=error), self.assertRaises(SystemExit) as result:
+                    get.side_effect = error("private")
+                    exec(TELEGRAM_PROBE, {})
+                self.assertEqual(result.exception.code, 75)
+            get.side_effect = None
+            get.return_value.status_code = 401
+            with self.assertRaises(SystemExit) as rejected:
+                exec(TELEGRAM_PROBE, {})
+            self.assertEqual(rejected.exception.code, 1)
+            get.return_value.status_code = 200
+            get.return_value.json.return_value = {"ok": True}
+            exec(TELEGRAM_PROBE, {})
+
+    def test_strict_check_propagates_probe_failure_without_retry(self):
+        from runtime import Runtime, TELEGRAM_PROBE, TelegramNetworkError
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = Runtime(Path(tmp))
+            (runtime.root / ".env").write_text("MINIPC_LAN_IP=192.168.10.8\n")
+            for cmd, code, error in ((["exec", TELEGRAM_PROBE], 75, TelegramNetworkError),
+                                     (["exec", TELEGRAM_PROBE], 1, subprocess.CalledProcessError),
+                                     (["config"], 75, subprocess.CalledProcessError)):
+                with patch.object(runtime, "compose", side_effect=subprocess.CalledProcessError(code, cmd)) as run:
+                    with self.assertRaises(error):
+                        runtime.check_telegram("bot")
+                    run.assert_called_once()
 
 
 class RuntimeTests(unittest.TestCase):

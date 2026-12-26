@@ -1,11 +1,12 @@
 """Fault-inject release decisions and every boundary that can admit writes."""
 
 import json
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 DEPLOY = Path(__file__).resolve().parents[2] / "deploy/framework-prod"
 sys.path.insert(0, str(DEPLOY))
@@ -58,7 +59,8 @@ class DeploymentTests(unittest.TestCase):
         self.deploy.poll()
         self.host.resolve.assert_called_once()
         self.host.migrate.assert_called_once()
-        self.host.monitor.assert_called_once()
+        self.assertEqual(self.host.check_public_health.call_count, 2)
+        self.assertEqual(self.host.check_bot.call_count, 2)
         self.host.notify.assert_called_once_with("applied", NEW["prod_sha"])
 
     def test_no_unattended_initial_install_or_old_decision(self):
@@ -187,15 +189,91 @@ class DeploymentTests(unittest.TestCase):
         self.host.backup.assert_called_once_with(NEW, before_polling=True)
         self.host.restore.assert_not_called()
 
-    def test_health_failure_reports_once_without_deployment(self):
-        self.host.latest.return_value = None
-        self.host.monitor.side_effect = RuntimeError("bot is down")
-        for _ in range(2):
+    def test_poll_checks_site_even_if_real_host_bot_check_fails(self):
+        from deploy import Deployment, Host
+        host = Host(self.host.state)
+        host.state = self.host.state
+        with patch.object(host, "latest", return_value=None), \
+                patch.object(host, "check_bot", side_effect=RuntimeError()), \
+                patch.object(host, "check_public_health") as site, patch.object(host, "notify"):
             with self.assertRaises(RuntimeError):
-                self.deploy.poll()
-        self.host.notify.assert_called_once_with("unhealthy", OLD["prod_sha"])
+                Deployment(host).poll()
+            site.assert_called_once()
+
+    def test_health_failure_reports_once_without_deployment(self):
+        from deploy import Deployment
+        self.host.latest.return_value = None
+        self.host.check_bot.side_effect = subprocess.CalledProcessError(1, "secret", stderr=b"secret")
+        with patch("sys.stderr") as log:
+            for _ in range(2):
+                with self.assertRaises(RuntimeError):
+                    Deployment(self.host).poll()
+        self.assertNotIn("secret", str(log.mock_calls) + self.host.path.read_text())
+        self.assertIn("CalledProcessError", str(log.mock_calls))
+        self.assertEqual(self.host.check_public_health.call_count, 2)
+        self.host.check_telegram.assert_not_called()
+        self.host.notify.assert_called_once_with("unhealthy: bot check failed, site OK", OLD["prod_sha"])
         self.host.close_ingress.assert_not_called()
         self.host.migrate.assert_not_called()
+
+    def test_transient_telegram_failure_is_confirmed_without_alert(self):
+        from runtime import TelegramNetworkError
+        self.host.latest.return_value = None
+        self.host.check_bot.side_effect = TelegramNetworkError()
+        self.deploy.poll()
+        self.host.check_telegram.assert_called_once_with("bot")
+        self.host.check_public_health.assert_called_once()
+        self.host.notify.assert_not_called()
+
+    def test_persistent_telegram_failure_and_recovery(self):
+        from runtime import TelegramNetworkError
+        self.host.latest.return_value = None
+        self.host.check_bot.side_effect = [TelegramNetworkError(), None, None]
+        self.host.check_telegram.side_effect = TelegramNetworkError()
+        with self.assertRaises(RuntimeError):
+            self.deploy.poll()
+        self.assertTrue(self.journal()["unhealthy"])
+        self.host.check_telegram.assert_called_once_with("bot")
+        self.deploy.poll()
+        self.deploy.poll()
+        self.assertFalse(self.journal()["unhealthy"])
+        self.assertEqual(self.host.notify.call_args_list, [
+            call("unhealthy: Telegram network check failed, site OK", OLD["prod_sha"]),
+            call("recovered: bot and site OK", OLD["prod_sha"]),
+        ])
+
+    def test_recovery_retries_failed_delivery_for_legacy_journal(self):
+        self.deploy.save("active", unhealthy=True, decision="unhealthy", notified=True)
+        self.host.latest.return_value = None
+        self.host.notify.side_effect = [RuntimeError(), None]
+        for _ in range(3):
+            self.deploy.poll()
+        self.assertEqual(self.host.notify.call_args_list, [call("recovered: bot and site OK", OLD["prod_sha"])] * 2)
+        self.assertFalse(self.journal()["unhealthy"])
+
+    def test_site_failure_during_bot_incident_is_reported(self):
+        self.host.latest.return_value = None
+        self.host.check_public_health.side_effect = [None, TimeoutError(), TimeoutError()]
+        self.host.check_bot.side_effect = [RuntimeError(), RuntimeError(), None]
+        for _ in range(3):
+            with self.assertRaises(RuntimeError):
+                self.deploy.poll()
+        self.assertEqual(self.host.notify.call_args_list, [
+            call("unhealthy: bot check failed, site OK", OLD["prod_sha"]),
+            call("unhealthy: bot check failed, site check failed", OLD["prod_sha"]),
+            call("unhealthy: bot OK, site check failed", OLD["prod_sha"]),
+        ])
+        self.assertTrue(self.journal()["unhealthy"])
+
+    def test_failed_notification_retries_while_incident_persists(self):
+        self.host.latest.return_value = None
+        self.host.check_public_health.side_effect = TimeoutError()
+        self.host.notify.side_effect = [RuntimeError(), None]
+        for _ in range(3):
+            with self.assertRaises(RuntimeError):
+                self.deploy.poll()
+        self.assertEqual(self.host.notify.call_count, 2)
+        self.assertTrue(self.journal()["notified"])
 
     def test_invalid_dispatch_reports_the_candidate_and_does_not_repeat(self):
         self.host.resolve.side_effect = ValueError("unverified")

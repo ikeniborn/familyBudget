@@ -14,7 +14,7 @@ import tempfile
 import authorize
 import backup
 from drain import Writers, drain, docker
-from runtime import DOMAIN, PROJECT, Runtime
+from runtime import DOMAIN, PROJECT, Runtime, TelegramNetworkError
 
 ROOT = Path("/opt/familybudget-prod")
 ALEMBIC = "backend/db/migrations/alembic.ini"
@@ -47,9 +47,6 @@ class Host(Runtime):
         backup.verify_images(current["images"])
         writers = Writers()
         writers.fence()
-        self.monitor()
-
-    def monitor(self):
         self.check_bot()
         self.check_public_health()
 
@@ -171,10 +168,10 @@ class Deployment:
             finally:
                 Path(tmp.name).unlink(missing_ok=True)
 
-    def report(self, status, sha):
-        self.save(self.data["phase"], decision=status, decision_sha=sha, notified=False)
+    def report(self, status, sha, message=None, **fields):
+        self.save(self.data["phase"], decision=status, decision_sha=sha, notified=False, **fields)
         try:
-            self.runtime.notify(status, sha)
+            self.runtime.notify(message or status, sha)
         except Exception:
             print("Notification failed. The private journal retains the decision.", file=sys.stderr)
         else:
@@ -187,16 +184,35 @@ class Deployment:
         self.runtime.select(current, self.data["generation"])
         return current
 
-    def _monitor(self, current):
+    def _monitor_bot(self):
         try:
-            self.runtime.monitor()
-        except Exception:
-            if not self.data.get("unhealthy"):
-                self.save("active", unhealthy=True)
-                self.report("unhealthy", current["prod_sha"])
-            raise
-        if self.data.get("unhealthy"):
-            self.save("active", unhealthy=False)
+            self.runtime.check_bot()
+        except TelegramNetworkError:
+            print("Telegram network check failed, retrying getMe once", file=sys.stderr)
+            self.runtime.check_telegram("bot")
+
+    def _monitor(self, current):
+        failures = {}
+        for component, check in (("site", self.runtime.check_public_health), ("bot", self._monitor_bot)):
+            try:
+                check()
+            except Exception as exc:
+                label = "Telegram network" if isinstance(exc, TelegramNetworkError) else component
+                failures[component] = f"{label} check failed"
+                # Subprocess arguments, stderr and exception text can contain credentials.
+                reason = type(exc).__name__
+                if isinstance(exc, subprocess.CalledProcessError):
+                    reason += f" exit={exc.returncode}"
+                print(f"{label} check failed: {reason}", file=sys.stderr)
+
+        sha = current["prod_sha"]
+        if failures:
+            detail = ", ".join(failures.get(name, f"{name} OK") for name in ("bot", "site"))
+            if self.data.get("monitor_detail") != detail or not self.data.get("notified"):
+                self.report("unhealthy", sha, f"unhealthy: {detail}", unhealthy=True, monitor_detail=detail)
+            raise RuntimeError("Active release check failed")
+        if self.data.get("unhealthy") or (self.data.get("decision") == "recovered" and not self.data.get("notified")):
+            self.report("recovered", sha, "recovered: bot and site OK", unhealthy=False, monitor_detail=None)
 
     def poll(self):
         current = self._active()
@@ -321,7 +337,7 @@ class Deployment:
         self.runtime.start_bot(release["images"])
         self.runtime.check_bot()
         self.save("active", current=release, previous=previous, candidate=None, starting=None,
-                  unhealthy=False, failed_phase=None)
+                  unhealthy=False, monitor_detail=None, failed_phase=None)
 
     def resume(self) -> None:
         current = self._active()
