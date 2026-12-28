@@ -5,6 +5,7 @@ Provides methods to interact with backend endpoints
 using JWT tokens for authentication.
 """
 
+from datetime import date
 from typing import Any, Dict, Optional
 
 import httpx
@@ -14,6 +15,12 @@ from bot.utils.logger import get_logger
 
 settings = get_settings()
 logger = get_logger(__name__)
+
+
+async def _use_bearer_only(request: httpx.Request) -> None:
+    # The shared client can retain another user's login cookie. The API prefers cookies.
+    if request.headers.get("Authorization", "").startswith("Bearer "):
+        request.headers.pop("Cookie", None)
 
 
 class APIClient:
@@ -36,6 +43,7 @@ class APIClient:
         self.client = httpx.AsyncClient(
             base_url=self.base_url,
             timeout=self.timeout,
+            event_hooks={"request": [_use_bearer_only]},
             follow_redirects=True
         )
         logger.info(f"API Client initialized: {self.base_url}")
@@ -80,7 +88,7 @@ class APIClient:
             return response.json()
 
         except httpx.HTTPStatusError as e:
-            logger.error(f"GET {endpoint} failed: {e.response.status_code} - {e.response.text}")
+            logger.error(f"GET {endpoint} failed: {e.response.status_code}")
             raise
 
         except Exception as e:
@@ -159,13 +167,30 @@ class APIClient:
             logger.error(f"Authentication error: {str(e)}")
             raise
 
+    async def telegram_report(self, token: str, start: Optional[date] = None,
+                              end: Optional[date] = None) -> Dict[str, Any]:
+        params = {}
+        if start is not None and end is not None:
+            params = {"week_start": start.isoformat(), "week_end": end.isoformat()}
+        return await self.get("/analytics/telegram-report", token=token, params=params)
+
+    async def set_telegram_notifications(self, token: str, enabled: bool) -> bool:
+        response = await self.client.patch(
+            "/users/me/notification-preferences",
+            params={"enable_telegram": enabled},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        response.raise_for_status()
+        return response.json()["enable_telegram_notifications"]
+
     async def list_facts(
         self,
         token: str,
         date_from: Optional[str] = None,
         date_to: Optional[str] = None,
         article_id: Optional[int] = None,
-        limit: int = 1000
+        limit: int = 1000,
+        record_type: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         List user's facts with filtering.
@@ -174,6 +199,7 @@ class APIClient:
             token: JWT access token
             date_from: Start date filter (ISO format: YYYY-MM-DD)
             date_to: End date filter (ISO format: YYYY-MM-DD)
+            record_type: Restrict the list to facts or plans
             article_id: Filter by article ID
             limit: Maximum number of records to return
 
@@ -189,6 +215,8 @@ class APIClient:
                 params["date_from"] = date_from
             if date_to:
                 params["date_to"] = date_to
+            if record_type:
+                params["record_type"] = record_type
             if article_id:
                 params["article_id"] = article_id
             if limit:

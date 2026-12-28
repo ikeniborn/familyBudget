@@ -5,18 +5,16 @@ Allows users to configure bot settings:
 - Language (Russian/English)
 - Currency symbol (₽/$/)
 - Date format (DD.MM.YYYY / MM/DD/YYYY)
-import warnings
-
-# Suppress PTBUserWarning for per_message=False with CallbackQueryHandler
-warnings.filterwarnings("ignore", message=".*per_message.*CallbackQueryHandler.*", category=UserWarning)
 - Notifications (on/off)
 """
 
+from httpx import HTTPError
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import CallbackQueryHandler, CommandHandler, ContextTypes, ConversationHandler
 
+from bot.handlers.reports import LOGIN, report_token
+from bot.utils.api_client import get_api_client
 from bot.utils.logger import get_logger
-from bot.utils.session import SessionManager
 
 logger = get_logger(__name__)
 
@@ -61,16 +59,19 @@ async def settings_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     logger.info(f"/settings command from user {user.id} (@{user.username})")
 
-    # Check authentication
-    if not SessionManager.is_authenticated(context):
-        await update.message.reply_text(
-            "❌ Требуется авторизация.\n\n"
-            "Используйте /start для входа в систему."
-        )
-        logger.warning(f"Unauthenticated /settings attempt from user {user.id}")
+    token = report_token(update, context)
+    if not token:
+        await update.message.reply_text(LOGIN)
         return ConversationHandler.END
 
-    # Load current settings (or defaults)
+    try:
+        client = await get_api_client()
+        profile = await client.get("/users/me", token=token)
+        context.user_data[KEY_NOTIFICATIONS] = profile["enable_telegram_notifications"]
+    except (HTTPError, KeyError, ValueError, TypeError):
+        await update.message.reply_text("Не удалось получить настройки. Повторите /settings или /start.")
+        return ConversationHandler.END
+
     current_settings = get_user_settings(context)
 
     # Build settings menu keyboard
@@ -270,14 +271,14 @@ async def setting_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         ]
         status = "включены" if current_notifications else "выключены"
         await query.edit_message_text(
-            f"🔔 **Уведомления**\n\n"
-            f"Текущий статус: **{status}**\n\n"
+            f"🔔 <b>Уведомления Telegram</b>\n\n"
+            f"Текущий статус: <b>{status}</b>\n\n"
             f"Уведомления включают:\n"
             f"• Напоминания о бюджете\n"
             f"• Превышение лимитов\n"
-            f"• Статистика за период",
+            f"• Еженедельный отчёт",
             reply_markup=InlineKeyboardMarkup(keyboard),
-            parse_mode="Markdown"
+            parse_mode="HTML"
         )
 
     elif setting_key == "budget_threshold":
@@ -349,7 +350,17 @@ async def setting_value_selected(update: Update, context: ContextTypes.DEFAULT_T
     elif setting_key == "date_format":
         context.user_data[KEY_DATE_FORMAT] = value
     elif setting_key == "notifications":
-        context.user_data[KEY_NOTIFICATIONS] = (value == "on")
+        token = report_token(update, context)
+        if not token or value not in {"on", "off"}:
+            await query.edit_message_text("Повторите вход через /start.")
+            return ConversationHandler.END
+        try:
+            client = await get_api_client()
+            enabled = await client.set_telegram_notifications(token, value == "on")
+        except (HTTPError, KeyError, ValueError, TypeError):
+            await query.edit_message_text("Не удалось подтвердить изменение. Проверьте /settings.")
+            return ConversationHandler.END
+        context.user_data[KEY_NOTIFICATIONS] = enabled
     elif setting_key == "budget_threshold":
         context.user_data[KEY_BUDGET_THRESHOLD] = int(value)
 
@@ -392,8 +403,8 @@ settings_conversation_handler = ConversationHandler(
     states={
         SELECT_SETTING: [
             CallbackQueryHandler(setting_value_selected, pattern="^set:"),
-            CallbackQueryHandler(setting_selected, pattern="^setting:"),
-            CallbackQueryHandler(setting_value_selected, pattern="^settings:"),
+            CallbackQueryHandler(setting_selected, pattern="^(setting:|settings:done$)"),
+            CallbackQueryHandler(setting_value_selected, pattern="^settings:back$"),
         ],
     },
     fallbacks=[CommandHandler("cancel", cancel_settings)],
