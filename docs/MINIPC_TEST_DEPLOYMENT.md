@@ -36,15 +36,18 @@ backup path are temporary. Keep deployment recovery backups outside the containe
 3. Configure the dedicated Telegram test bot for the fbd Mini App. Start the bot
    service after its credentials and Mini App URL are ready. On Mini PC, install
    the Telegram proxy override beside the base Compose file. Pass both files
-   when starting the bot.
+   when starting the backend and bot.
 
 ```bash
-docker-compose -f compose.yaml -f compose.telegram-proxy.yaml up -d --no-deps bot
+docker-compose -f compose.yaml -f compose.telegram-proxy.yaml up -d --no-deps familybudget-test-backend bot
 ```
 
-The override grants only the bot access to the existing outbound proxy bridge.
-The bot sends Telegram API traffic through that proxy. The private project
-network retains its default gateway.
+The backend sends weekly reports. Both the backend and bot use
+`TELEGRAM_PROXY_URL=http://192.168.70.14:18888` on the internal
+`minipc-outbound-proxy` bridge. Keep the private network as the default route.
+Leave PostgreSQL and Redis on the private network only.
+Install the override and the matching poller together. Verify Telegram
+`getMe` from both containers without logging credentials or sending messages.
 Use test accounts to verify passkey registration, sign-out, passkey sign-in,
 and Mini App authentication from a phone.
 
@@ -101,8 +104,9 @@ Backend uploads use tmpfs; finish any staged file parsing before a release.
 The candidate backend passes its HTTP health check on the private network. The
 bot image passes its local check. The journal records this release and its
 previous image set before admitting test traffic. Activation persists all four
-image assignments in the stack's `.env`, reconnects the backend to ingress, and
-starts the bot with its existing proxy override. A post-commit interruption
+image assignments in the stack's `.env`, connects the backend to the Telegram
+proxy bridge before ingress, and starts the bot with the same proxy override.
+A post-commit interruption
 resumes activation, preserving writes made after traffic resumed. After a host
 reboot, the first poll starts the recorded release before fetching new metadata.
 

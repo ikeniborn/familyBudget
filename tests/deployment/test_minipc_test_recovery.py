@@ -92,6 +92,29 @@ class RecoveryTests(unittest.TestCase):
         self.tx.resume()
         self.runtime.activate.assert_not_called()
 
+    def test_activation_connects_proxy_before_ingress_and_resumes_safely(self):
+        root = Path(self.tmp.name)
+        runtime = deploy.Runtime(root)
+        (root / ".env").write_text("BACKEND_IMAGE=old\n")
+        proxy = "minipc-outbound-proxy"
+        model = {"services": {deploy.BACKEND: {"networks": {proxy: None}}}}
+        with patch.object(runtime, "storage"), patch.object(runtime, "container", return_value="cid"), \
+                patch.object(runtime, "compose", return_value=Mock(stdout=json.dumps(model))), \
+                patch.object(deploy, "run") as run:
+            for attached in ({}, {proxy: {}}, {proxy: {}, runtime.ingress: {}}):
+                with self.subTest(attached=attached):
+                    run.reset_mock()
+                    run.return_value.stdout = json.dumps(attached)
+                    runtime.activate(self.new["images"])
+                    connects = [c.args for c in run.call_args_list if c.args[:3] == ("docker", "network", "connect")]
+                    expected = []
+                    if proxy not in attached:
+                        expected.append(("docker", "network", "connect", proxy, "cid"))
+                    if runtime.ingress not in attached:
+                        expected.append(("docker", "network", "connect", "--alias", deploy.BACKEND,
+                                         runtime.ingress, "cid"))
+                    self.assertEqual(connects, expected)
+
     def test_poller_uses_one_fetched_snapshot_and_skips_absent_release(self):
         root = Path(self.tmp.name)
         (root / "source.git").mkdir()
