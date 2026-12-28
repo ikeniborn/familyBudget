@@ -69,12 +69,12 @@ class Notification(SQLModel, table=True):
         description="User ID for user-specific notifications. NULL = broadcast to all users"
     )
 
-    article_id: int = Field(
-        ...,  # Required field (Pydantic v2 explicit syntax)
+    article_id: int | None = Field(
+        default=None,
         foreign_key="t_d_article.id",
-        nullable=False,
+        nullable=True,
         index=True,
-        description="Budget category/article that triggered notification"
+        description="Budget category/article that triggered notification (NULL for weekly_report)"
     )
 
     # Notification details

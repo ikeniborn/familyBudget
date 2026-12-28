@@ -106,9 +106,10 @@ class NotificationRead(BaseModel):
         examples=[None, 123]
     )
 
-    article_id: int = Field(
-        description="Budget category ID",
-        examples=[5]
+    article_id: int | None = Field(
+        default=None,
+        description="Budget category ID (NULL for weekly_report)",
+        examples=[5, None]
     )
 
     article_name: str | None = Field(

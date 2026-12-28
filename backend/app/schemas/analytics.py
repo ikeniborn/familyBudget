@@ -4,6 +4,7 @@ Pydantic schemas for Analytics endpoints.
 This module defines request/response schemas for analytical data operations,
 including plan hints and fact hints for transaction forms.
 """
+from datetime import date, datetime
 from enum import Enum
 
 from pydantic import BaseModel, Field
@@ -172,3 +173,54 @@ class PlanFilterOptionsResponse(BaseModel):
     financial_centers: list[PlanFilterOptionFC]
     article_types: list[str]
     articles: list[PlanFilterOptionArticle]
+
+
+class TelegramReportCategoryItem(BaseModel):
+    """Top expense category item in Telegram weekly budget report."""
+
+    article_id: int
+    name: str
+    amount: int
+
+
+class TelegramReportAccountItem(BaseModel):
+    """Active financial center balance item in Telegram weekly budget report."""
+
+    id: int
+    name: str
+    balance: int
+    is_negative: bool
+
+
+class TelegramWeeklyReportResponse(BaseModel):
+    """Structured weekly budget report payload with rendered Telegram HTML message."""
+
+    week_start: date
+    week_end: date
+    prev_week_start: date
+    prev_week_end: date
+    mtd_start: date
+    mtd_end: date
+    as_of: datetime
+    week_expense_fact: int
+    prev_week_expense_fact: int
+    week_expense_count: int
+    week_income_fact: int
+    week_income_count: int
+    daily_average_expense: int
+    expense_wow_delta: int
+    expense_wow_percent: int | None
+    top_expense_categories: list[TelegramReportCategoryItem]
+    week_expense_plan: int
+    week_expense_plan_percent: int | None
+    week_income_plan: int
+    week_income_plan_percent: int | None
+    mtd_expense_fact: int
+    mtd_expense_plan: int
+    mtd_expense_schedule_plan: int
+    mtd_income_fact: int
+    mtd_income_plan: int
+    mtd_income_schedule_plan: int
+    accounts: list[TelegramReportAccountItem]
+    total_balance: int
+    html_message: str

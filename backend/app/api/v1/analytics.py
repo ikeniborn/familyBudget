@@ -25,13 +25,19 @@ from backend.app.schemas.analytics import (
     PlanFilterOptionFC,
     PlanFilterOptionsResponse,
     PlanHintsResponse,
+    TelegramReportAccountItem,
+    TelegramReportCategoryItem,
+    TelegramWeeklyReportResponse,
     TransactionFilterEnum,
 )
 from backend.app.services.balance_aggregation_service import (
+    get_account_balances,
     get_opening_balance,
     get_opening_balances_bulk,
 )
 from backend.app.services.cache_service import CacheKey, CacheTTL, cache_service
+from backend.app.services.telegram_report_formatter import format_weekly_report_html
+from backend.app.services.telegram_report_service import build_weekly_report
 from backend.app.utils.analytics_rendering import (
     _BALANCES_EMPTY_HTML,
     _build_quick_stat_cards,
@@ -51,78 +57,20 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/analytics", tags=["Analytics"])
 
 
-async def _compute_month_movements(
-    session: AsyncSession, month_start: date, today: date
-) -> dict[int, float]:
-    """Query net income-expense movements per financial center for the current month."""
-    query = select(
-        Fact.financial_center_id,
-        (
-            func.sum(case((Article.type.in_(["income", "credit"]), Fact.amount), else_=0)) -
-            func.sum(case((Article.type.in_(["expense", "debit"]), Fact.amount), else_=0))
-        ).label("balance")
-    ).select_from(Fact).join(
-        Article, Fact.article_id == Article.id
-    ).where(
-        Fact.fact_date >= month_start,
-        Fact.fact_date <= today,
-        Fact.record_type == "fact",
-        Fact.financial_center_id.is_not(None)
-    ).group_by(Fact.financial_center_id)
-
-    result = await session.execute(query)
-    return {row.financial_center_id: float(row.balance) for row in result.all()}
-
-
 async def _query_account_balances(session: AsyncSession) -> list[dict]:
-    """Query financial centers and compute opening/current balances.
-
-    Note: imports inside function to avoid circular dependency with balance_aggregation_service.
-    """
-    from backend.app.models.financial_center import FinancialCenter
-    from backend.app.services.balance_aggregation_service import get_opening_balances_bulk
-
-    today = date.today()
-    current_month_start = date(today.year, today.month, 1)
-
-    # Step 1: Get all active Financial Centers
-    fc_query = select(FinancialCenter).where(
-        FinancialCenter.is_active
-    ).order_by(FinancialCenter.name)
-
-    fc_result = await session.execute(fc_query)
-    financial_centers = fc_result.scalars().all()
-
-    # Step 2: Calculate opening balance (ALL transactions BEFORE current month)
-    fc_ids = [fc.id for fc in financial_centers]
-    opening_balances_decimal = await get_opening_balances_bulk(
-        session=session,
-        year=today.year,
-        month=today.month,
-        financial_center_ids=fc_ids
-    )
-    opening_balances = {fc_id: float(balance) for fc_id, balance in opening_balances_decimal.items()}
-
-    # Step 3: Calculate CURRENT month movements (from month start to today)
-    month_movements = await _compute_month_movements(session, current_month_start, today)
-
-    # Step 4: Combine results
-    balances = []
-    for fc in financial_centers:
-        opening = opening_balances.get(fc.id, 0.0)
-        movement = month_movements.get(fc.id, 0.0)
-        current = opening + movement
-
-        balances.append({
-            "id": fc.id,
-            "name": fc.name,
-            "opening_balance": opening,
-            "current_balance": current,
-            "is_negative": current < 0,
-            "month_movement": abs(current - opening)
-        })
-
-    return balances
+    """Query active financial centers and compute opening/current balances."""
+    account_balances = await get_account_balances(session)
+    return [
+        {
+            "id": bal.id,
+            "name": bal.name,
+            "opening_balance": float(bal.opening_balance),
+            "current_balance": float(bal.current_balance),
+            "is_negative": bal.is_negative,
+            "month_movement": float(bal.month_movement),
+        }
+        for bal in account_balances
+    ]
 
 
 # ==================== Helper Functions for Plan-Fact Analysis ====================
@@ -2612,4 +2560,84 @@ async def get_plans_filter_options(
             )
             for row in articles_result.all()
         ],
+    )
+
+
+@router.get("/telegram-report", response_model=TelegramWeeklyReportResponse)
+async def get_telegram_weekly_report(
+    current_user: CurrentUser,
+    week_start: date | None = Query(None, description="Optional report period start date (YYYY-MM-DD)"),
+    week_end: date | None = Query(None, description="Optional report period end date (YYYY-MM-DD)"),
+    session: AsyncSession = Depends(get_session),
+) -> TelegramWeeklyReportResponse:
+    """Return structured weekly budget report metrics and rendered Telegram HTML message."""
+    if (week_start is None) != (week_end is None):
+        raise HTTPException(
+            status_code=422,
+            detail="Both week_start and week_end must be provided together",
+        )
+    if week_start is not None and week_end is not None:
+        if week_start > week_end:
+            raise HTTPException(
+                status_code=422,
+                detail="week_start must be less than or equal to week_end",
+            )
+        if (week_end - week_start).days > 366:
+            raise HTTPException(
+                status_code=422,
+                detail="Date range must not exceed 366 days",
+            )
+
+    report = await build_weekly_report(
+        session=session,
+        week_start=week_start,
+        week_end=week_end,
+    )
+    html_message = format_weekly_report_html(report)
+
+    return TelegramWeeklyReportResponse(
+        week_start=report.week_start,
+        week_end=report.week_end,
+        prev_week_start=report.prev_week_start,
+        prev_week_end=report.prev_week_end,
+        mtd_start=report.mtd_start,
+        mtd_end=report.mtd_end,
+        as_of=report.as_of,
+        week_expense_fact=report.week_expense_fact,
+        prev_week_expense_fact=report.prev_week_expense_fact,
+        week_expense_count=report.week_expense_count,
+        week_income_fact=report.week_income_fact,
+        week_income_count=report.week_income_count,
+        daily_average_expense=report.daily_average_expense,
+        expense_wow_delta=report.expense_wow_delta,
+        expense_wow_percent=report.expense_wow_percent,
+        top_expense_categories=[
+            TelegramReportCategoryItem(
+                article_id=cat.article_id,
+                name=cat.name,
+                amount=cat.amount,
+            )
+            for cat in report.top_expense_categories
+        ],
+        week_expense_plan=report.week_expense_plan,
+        week_expense_plan_percent=report.week_expense_plan_percent,
+        week_income_plan=report.week_income_plan,
+        week_income_plan_percent=report.week_income_plan_percent,
+        mtd_expense_fact=report.mtd_expense_fact,
+        mtd_expense_plan=report.mtd_expense_plan,
+        mtd_expense_schedule_plan=report.mtd_expense_schedule_plan,
+        mtd_income_fact=report.mtd_income_fact,
+        mtd_income_plan=report.mtd_income_plan,
+        mtd_income_schedule_plan=report.mtd_income_schedule_plan,
+        accounts=[
+            TelegramReportAccountItem(
+                id=acc.id,
+                name=acc.name,
+                balance=acc.balance,
+                is_negative=acc.is_negative,
+            )
+            for acc in report.accounts
+        ],
+        total_balance=report.total_balance,
+        html_message=html_message,
     )

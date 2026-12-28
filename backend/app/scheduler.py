@@ -537,51 +537,52 @@ def init_scheduler() -> AsyncIOScheduler:
     )
 
     # Register jobs
+    tz = settings.SYSTEM_TIMEZONE
 
     # Job 1: Recalculate article usage statistics (daily at 00:00 SYSTEM_TIMEZONE)
     scheduler.add_job(
         recalculate_article_usage_stats_job,
-        trigger=CronTrigger(hour=0, minute=0),
+        trigger=CronTrigger(hour=0, minute=0, timezone=tz),
         id="recalculate_article_usage_stats",
         name="Recalculate Article Usage Statistics",
         replace_existing=True,
     )
-    logger.info(f"[SCHEDULER] Registered job: recalculate_article_usage_stats (daily at 00:00 {settings.SYSTEM_TIMEZONE})")
+    logger.info(f"[SCHEDULER] Registered job: recalculate_article_usage_stats (daily at 00:00 {tz})")
 
     # Job 2: Refresh balance aggregates (daily at 01:00 SYSTEM_TIMEZONE)
     scheduler.add_job(
         refresh_balance_aggregates_job,
-        trigger=CronTrigger(hour=1, minute=0),
+        trigger=CronTrigger(hour=1, minute=0, timezone=tz),
         id="refresh_balance_aggregates",
         name="Refresh Monthly Balance Aggregates",
         replace_existing=True,
     )
-    logger.info(f"[SCHEDULER] Registered job: refresh_balance_aggregates (daily at 01:00 {settings.SYSTEM_TIMEZONE})")
+    logger.info(f"[SCHEDULER] Registered job: refresh_balance_aggregates (daily at 01:00 {tz})")
 
     # Job 3: Send weekly budget reports (every Monday at 09:00 SYSTEM_TIMEZONE)
     scheduler.add_job(
         send_weekly_reports_job,
-        trigger=CronTrigger(day_of_week='mon', hour=9, minute=0),
+        trigger=CronTrigger(day_of_week="mon", hour=9, minute=0, timezone=tz),
         id="send_weekly_reports",
         name="Send Weekly Budget Reports (FR-005)",
         replace_existing=True,
     )
-    logger.info(f"[SCHEDULER] Registered job: send_weekly_reports (every Monday at 09:00 {settings.SYSTEM_TIMEZONE})")
+    logger.info(f"[SCHEDULER] Registered job: send_weekly_reports (every Monday at 09:00 {tz})")
 
     # Job 4: Check budget thresholds (daily at 18:00 SYSTEM_TIMEZONE)
     scheduler.add_job(
         check_budget_thresholds_job,
-        trigger=CronTrigger(hour=18, minute=0),
+        trigger=CronTrigger(hour=18, minute=0, timezone=tz),
         id="check_budget_thresholds",
         name="Check Budget Thresholds (FR-006)",
         replace_existing=True,
     )
-    logger.info(f"[SCHEDULER] Registered job: check_budget_thresholds (daily at 18:00 {settings.SYSTEM_TIMEZONE})")
+    logger.info(f"[SCHEDULER] Registered job: check_budget_thresholds (daily at 18:00 {tz})")
 
     # Job 5: Send plan reminders (every 5 minutes)
     scheduler.add_job(
         send_plan_reminders_job,
-        trigger=CronTrigger(minute="*/5"),
+        trigger=CronTrigger(minute="*/5", timezone=tz),
         id="send_plan_reminders",
         name="Send Plan Reminders (Telegram + Web Push)",
         replace_existing=True,
@@ -591,17 +592,17 @@ def init_scheduler() -> AsyncIOScheduler:
     # Job 6: Generate recurring facts (daily at 02:00 SYSTEM_TIMEZONE)
     scheduler.add_job(
         generate_recurring_facts_job,
-        trigger=CronTrigger(hour=2, minute=0),
+        trigger=CronTrigger(hour=2, minute=0, timezone=tz),
         id="generate_recurring_facts",
         name="Generate Recurring Plan Facts",
         replace_existing=True,
     )
-    logger.info(f"[SCHEDULER] Registered job: generate_recurring_facts (daily at 02:00 {settings.SYSTEM_TIMEZONE})")
+    logger.info(f"[SCHEDULER] Registered job: generate_recurring_facts (daily at 02:00 {tz})")
 
     # Job 7: Cleanup expired WebAuthn challenges (every hour)
     scheduler.add_job(
         cleanup_expired_webauthn_challenges_job,
-        trigger=CronTrigger(minute=0),  # Every hour at :00
+        trigger=CronTrigger(minute=0, timezone=tz),  # Every hour at :00
         id="cleanup_expired_webauthn_challenges",
         name="Cleanup Expired WebAuthn Challenges",
         replace_existing=True,
@@ -611,17 +612,17 @@ def init_scheduler() -> AsyncIOScheduler:
     # Job 8: Medicine maintenance (daily at 03:00 SYSTEM_TIMEZONE, after recurring facts at 02:00)
     scheduler.add_job(
         medicine_maintenance_job,
-        trigger=CronTrigger(hour=3, minute=0),
+        trigger=CronTrigger(hour=3, minute=0, timezone=tz),
         id="medicine_maintenance",
         name="Medicine Maintenance (expiry alerts)",
         replace_existing=True,
     )
-    logger.info(f"[SCHEDULER] Registered job: medicine_maintenance (daily at 03:00 {settings.SYSTEM_TIMEZONE})")
+    logger.info(f"[SCHEDULER] Registered job: medicine_maintenance (daily at 03:00 {tz})")
 
     # Job 9: Medicine reminder dispatch (every 5 minutes)
     scheduler.add_job(
         medicine_reminder_dispatch_job,
-        trigger=CronTrigger(minute="*/5"),
+        trigger=CronTrigger(minute="*/5", timezone=tz),
         id="medicine_reminder_dispatch",
         name="Medicine Reminder Dispatch (Telegram + Web Push)",
         replace_existing=True,
@@ -631,12 +632,12 @@ def init_scheduler() -> AsyncIOScheduler:
     # Job 10: Partition runway for t_f_budget_fact (daily at 04:00 SYSTEM_TIMEZONE)
     scheduler.add_job(
         ensure_partition_runway_job,
-        trigger=CronTrigger(hour=4, minute=0),
+        trigger=CronTrigger(hour=4, minute=0, timezone=tz),
         id="ensure_partition_runway",
         name="Ensure Budget Fact Partition Runway (+6 months)",
         replace_existing=True,
     )
-    logger.info(f"[SCHEDULER] Registered job: ensure_partition_runway (daily at 04:00 {settings.SYSTEM_TIMEZONE})")
+    logger.info(f"[SCHEDULER] Registered job: ensure_partition_runway (daily at 04:00 {tz})")
 
     return scheduler
 
