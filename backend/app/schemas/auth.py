@@ -190,6 +190,16 @@ class UserResponse(BaseModel):
     }
 
 
+class CurrentUserResponse(UserResponse):
+    """Authenticated profile returned by the current-user endpoints."""
+
+    enable_telegram_notifications: bool
+    enable_push_notifications: bool
+
+    # Let OpenAPI generate an example with both required preferences.
+    model_config = {"json_schema_extra": {}}
+
+
 class AuthResponse(BaseModel):
     """
     Complete authentication response.
