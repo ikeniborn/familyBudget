@@ -1,6 +1,6 @@
 {
   "name": "family-budget",
-  "version": "0.8.95",
+  "version": "0.8.96",
   "description": "Family Budget - Telegram-based personal finance management system",
   "main": "index.js",
   "scripts": {
@@ -20,7 +20,8 @@
     "build:css": "npm run build:tailwind && npm run minify:tailwind && npm run minify:overrides && npm run minify:custom-css && npm run minify:choices && npm run minify:lists && npm run minify:calendar-widget && npm run minify:z-index && npm run minify:vendor-css && npm run minify:plan",
     "build:vendor": "npm run minify:vendor-css && npm run minify:vendor-js",
     "bundle": "node build-all.js",
-    "build:prod": "npm run build:css && npm run build:vendor && npm run bundle",
+    "build:webapp": "node scripts/build-webapp-assets.mjs",
+    "build:prod": "npm run build:css && npm run build:vendor && npm run bundle && npm run build:webapp && node scripts/check-webapp-assets.mjs",
     "build": "npm run type-check && npm run build:prod",
     "test:coverage": "vitest run --config config/vitest.config.ts --coverage",
     "test:e2e": "playwright test --config=config/playwright.config.ts",

@@ -199,6 +199,7 @@ sql/*.pyc
 # Minified files (build artifacts) - excluding vendor/
 # Vendor source files (.css, .js) are tracked, minified versions generated on build
 frontend/web/static/css/*.min.css
+frontend/webapp/static/css/*.min.css
 frontend/web/static/css/vendor/*.min.css
 frontend/shared/static/css/*.min.css
 
