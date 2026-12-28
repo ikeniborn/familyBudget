@@ -12,7 +12,7 @@ Tests all 8 main Phase 2 commands with complete multi-step workflows:
 8. /settings - Configure notifications and reports
 
 Plus automated features:
-- Weekly reports
+- Manual report registration
 - Budget threshold notifications
 """
 
@@ -611,50 +611,19 @@ async def test_settings_configuration_journey(mock_update, mock_context, mock_ap
 
 
 # ============================================================================
-# TEST: Automated Features - Weekly Reports
+# TEST: Report command registration
 # ============================================================================
 
-@pytest.mark.skip(reason="Requires refactoring: bot.jobs.weekly_report doesn't exist")
-@pytest.mark.asyncio
-async def test_weekly_report_job(mock_api_client):
-    """
-    E2E Test: Automated weekly report generation
+def test_manual_report_registration():
+    from bot.bot import BotApplication
+    from bot.handlers.summary import report_handler
 
-    Tests the scheduled job that sends weekly plan vs fact reports
-    """
-    from bot.jobs.weekly_report import send_weekly_report
-
-    # Mock bot
-    mock_bot = MagicMock()
-    mock_bot.send_message = AsyncMock()
-
-    # Mock users who have weekly reports enabled
-    mock_api_client.get_users_with_weekly_reports = AsyncMock(return_value=[
-        {"telegram_id": 123456789, "first_name": "Test User"}
-    ])
-
-    # Mock weekly summary
-    mock_api_client.get_weekly_summary = AsyncMock(return_value={
-        "plan_total": "10000.00",
-        "fact_total": "9500.00",
-        "deviation": "-500.00",
-        "top_categories": [
-            {"name": "Food", "amount": "3000.00"},
-            {"name": "Transport", "amount": "1500.00"},
-            {"name": "Entertainment", "amount": "1000.00"}
-        ]
-    })
-
-    with patch('bot.jobs.weekly_report.get_api_client', return_value=mock_api_client):
-        # Execute weekly report job
-        await send_weekly_report(mock_bot)
-
-        # Verify report was sent
-        mock_bot.send_message.assert_called_once()
-        call_args = mock_bot.send_message.call_args
-        assert call_args[1]['chat_id'] == 123456789
-        assert "10000" in call_args[1]['text'] or "10 000" in call_args[1]['text']
-        assert "Food" in call_args[1]['text']
+    bot = BotApplication()
+    bot.application = MagicMock()
+    bot.register_handlers()
+    registered = [call.args[0] for call in bot.application.add_handler.call_args_list]
+    assert [handler.callback for handler in registered
+            if "report" in getattr(handler, "commands", ())] == [report_handler]
 
 
 # ============================================================================

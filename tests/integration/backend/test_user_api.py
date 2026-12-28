@@ -527,3 +527,74 @@ class TestAuthLoginLastLogin:
         final_count = len(final_history)
 
         assert final_count == initial_count  # NO new history record
+
+
+@pytest.mark.integration
+@pytest.mark.backend
+@pytest.mark.destructive
+class TestCurrentUserPreferences:
+    """Check the serialized profile used by the bot and web clients."""
+
+    async def test_preference_round_trip(
+        self, client: AsyncClient, test_user: User, admin_user: User, db_session: AsyncSession
+    ):
+        from backend.app.services.jwt import create_access_token
+
+        token = create_access_token(user_id=test_user.id, telegram_id=test_user.telegram_id)
+        client.headers["Authorization"] = f"Bearer {token}"
+        test_user.enable_telegram_notifications = True
+        test_user.enable_push_notifications = False
+        await db_session.commit()
+        await db_session.refresh(test_user)
+
+        profile = await client.get("/api/v1/users/me")
+        assert profile.status_code == 200
+        data = profile.json()
+        assert data["id"] == test_user.id
+        assert {"email", "photo_url", "two_factor_enabled", "has_webauthn_credentials"} <= data.keys()
+        assert "password_hash" not in data
+        assert data["enable_telegram_notifications"] is True
+        assert data["enable_push_notifications"] is False
+
+        for enabled in (False, True):
+            response = await client.patch(
+                "/api/v1/users/me/notification-preferences", params={"enable_telegram": enabled}
+            )
+            assert response.status_code == 200
+            assert response.json() == {**data, "enable_telegram_notifications": enabled}
+            await db_session.refresh(test_user)
+            assert test_user.enable_telegram_notifications is enabled
+            assert test_user.enable_push_notifications is False
+            await db_session.refresh(admin_user)
+            assert admin_user.enable_telegram_notifications is True
+            assert admin_user.enable_push_notifications is True
+            reread = await client.get("/api/v1/users/me")
+            assert reread.json() == response.json()
+
+        push = await client.patch(
+            "/api/v1/users/me/notification-preferences", params={"enable_push": True}
+        )
+        assert push.status_code == 200
+        assert push.json() == {**data, "enable_push_notifications": True}
+
+    async def test_preferences_require_authentication(self, client: AsyncClient):
+        assert (await client.get("/api/v1/users/me")).status_code == 401
+        response = await client.patch(
+            "/api/v1/users/me/notification-preferences", params={"enable_telegram": False}
+        )
+        assert response.status_code == 401
+
+    def test_preference_response_schema(self):
+        from backend.app.main import app
+
+        schema = app.openapi()
+        for path, method in (
+            ("/api/v1/users/me", "get"),
+            ("/api/v1/users/me/notification-preferences", "patch"),
+        ):
+            response = schema["paths"][path][method]["responses"]["200"]
+            ref = response["content"]["application/json"]["schema"]["$ref"]
+            model = schema["components"]["schemas"][ref.split("/")[-1]]
+            for field in ("enable_telegram_notifications", "enable_push_notifications"):
+                assert field in model["required"]
+                assert model["properties"][field]["type"] == "boolean"

@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import JSONResponse
 from sqlalchemy import func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -27,7 +28,7 @@ from backend.app.core.dependencies import (
 )
 from backend.app.models.user import User
 from backend.app.schemas import get_common_responses
-from backend.app.schemas.auth import UserResponse
+from backend.app.schemas.auth import CurrentUserResponse
 from backend.app.schemas.user import (
     GoogleSheetsUrlResponse,
     GoogleSheetsUrlUpdate,
@@ -100,7 +101,8 @@ async def list_users(
 
 @router.get(
     "/me",
-    response_model=UserResponse,
+    response_model=CurrentUserResponse,
+    response_class=JSONResponse,
     responses=get_common_responses(),
 )
 async def get_current_user_info(
@@ -121,7 +123,8 @@ async def get_current_user_info(
 
 @router.patch(
     "/me/notification-preferences",
-    response_model=UserResponse,
+    response_model=CurrentUserResponse,
+    response_class=JSONResponse,
     responses=get_common_responses(include_400=True),
 )
 async def update_notification_preferences(

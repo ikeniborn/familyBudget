@@ -13,16 +13,7 @@
 - `/start` - Авторизация через Telegram OAuth (HMAC-SHA256 валидация)
 
 **Управление транзакциями:**
-- `/add` - Добавить транзакцию (расход/доход) с multi-step conversation
-  - Выбор типа записи (доход/расход)
-  - Выбор статьи бюджета (иерархический справочник)
-  - Выбор ЦФО (Financial Center) - опционально
-  - Выбор МВЗ (Cost Center) - опционально
-  - Ввод суммы, даты, описания
-  - Подтверждение и создание
-
 - `/addplan` - Добавить плановую запись бюджета
-  - Аналогичный workflow как /add
   - Создает запись с типом "plan" вместо "fact"
   - Планирование бюджета на будущие периоды
 
@@ -32,38 +23,12 @@
   - Возможность изменить поля или удалить запись
   - Подтверждение перед удалением
 
-**Аналитика и отчеты:**
-- `/summary` - Просмотр итогов план vs факт
-  - Выбор периода через inline-клавиатуру
-  - Сравнение плановых и фактических показателей
-  - Группировка по статьям верхнего уровня
-  - Процент выполнения плана
-  - Drill-down по категориям
+**Budget reports**
 
-- `/today` - Статистика за сегодня
-  - Доходы/расходы за текущий день
-  - Список транзакций по типам
-  - Индикатор баланса (📈/📉)
-
-- `/stats` - Общая статистика за всё время
-  - Общие доходы/расходы/баланс
-  - Топ-5 категорий расходов с процентами
-  - Все категории доходов с процентами
-  - Период покрытия данных
-
-**Настройки:**
-- `/settings` - Настройки уведомлений и отчетов
-  - Включение/отключение еженедельных отчетов
-  - Настройка порога уведомлений о превышении бюджета
-  - Конфигурация времени отправки отчетов
-
-### 🤖 Автоматические функции
-
-**Еженедельные отчеты:**
-- Автоматическая отправка каждое воскресенье в 20:00
-- Сводка план vs факт за прошедшую неделю
-- Топ-3 статьи по расходам
-- Возможность отключения через `/settings`
+Use /report for the previous complete week, /summary for a selected period,
+/balance for current account balances and /today for daily transactions.
+The backend schedules weekly reports on Monday at 09:00 in SYSTEM_TIMEZONE.
+Use /settings to change Telegram notifications. See [report contracts](../docs/BOT_REPORTS.md).
 
 **Уведомления о превышении бюджета:**
 - Проверка при добавлении каждой транзакции
@@ -157,7 +122,7 @@ LOG_LEVEL=DEBUG python main.py
 1. Откройте Telegram и найдите вашего бота
 2. Отправьте `/start` для авторизации
 3. После успешной авторизации появятся все команды
-4. Протестируйте `/add` для создания первой транзакции
+4. Preview the previous week with `/report`.
 5. Используйте `/summary` для просмотра статистики
 
 ## 📁 Архитектура проекта
@@ -168,12 +133,10 @@ bot/
 │   └── settings.py              # Конфигурация (Pydantic Settings)
 ├── handlers/
 │   ├── start.py                 # /start - OAuth аутентификация
-│   ├── add.py                   # /add - Добавление транзакции (35KB)
 │   ├── add_plan.py              # /addplan - Добавление плана (24KB)
 │   ├── summary.py               # /summary - План vs факт (16KB)
 │   ├── edit.py                  # /edit - Редактирование (25KB)
 │   ├── today.py                 # /today - Статистика за день
-│   ├── stats.py                 # /stats - Общая статистика
 │   ├── settings.py              # /settings - Настройки (13KB)
 │   ├── help.py                  # /help - Справка
 │   ├── list.py                  # /list - Список с пагинацией
@@ -184,12 +147,9 @@ bot/
 │   ├── api_client.py            # HTTP клиент для Backend API (httpx)
 │   ├── session.py               # Управление JWT токенами
 │   ├── telegram_auth.py         # OAuth HMAC-SHA256 валидация
-│   ├── scheduler.py             # APScheduler для еженедельных отчетов
 │   ├── notification_service.py  # Уведомления о превышении бюджета
 │   ├── logger.py                # Структурированное логирование
 │   └── validators.py            # Валидация пользовательского ввода
-├── jobs/
-│   └── weekly_report.py         # Задача еженедельного отчета
 ├── tests/
 │   └── integration/             # Интеграционные тесты бота
 ├── bot.py                       # Основной класс BotApplication
@@ -205,14 +165,8 @@ bot/
 **BotApplication (bot.py):**
 - Инициализация Telegram Application
 - Регистрация всех handlers
-- Настройка scheduler для автоматических задач
 - Error handling
 - Graceful shutdown
-
-**Scheduler (utils/scheduler.py):**
-- APScheduler для фоновых задач
-- Еженедельные отчеты (CronTrigger: воскресенье 20:00)
-- Timezone-aware (UTC)
 
 **Notification Service (utils/notification_service.py):**
 - Проверка превышения бюджета в реальном времени
@@ -221,7 +175,7 @@ bot/
 
 **API Client (utils/api_client.py):**
 - Async httpx client
-- JWT аутентификация через cookies
+- Bearer authentication for user requests
 - Retry logic с экспоненциальной задержкой
 - Централизованная обработка ошибок
 
@@ -242,48 +196,16 @@ bot/
 - JWT токены с 7-дневным сроком действия
 - HTTP-only cookies на backend
 
-### /add - Добавить транзакцию
-
-**Multi-step Conversation (ConversationHandler):**
-1. **RECORD_TYPE**: Выбор типа (доход/расход) через inline-клавиатуру
-2. **ARTICLE**: Выбор статьи бюджета (иерархический справочник)
-3. **FINANCIAL_CENTER**: Выбор ЦФО (опционально, можно пропустить)
-4. **COST_CENTER**: Выбор МВЗ (опционально, можно пропустить)
-5. **AMOUNT**: Ввод суммы (валидация: положительное число, до 2 знаков)
-6. **DATE**: Ввод даты (форматы: "сегодня", "вчера", "13.10", "13.10.2025")
-7. **DESCRIPTION**: Ввод описания (опционально)
-8. **CONFIRMATION**: Подтверждение и создание
-
-**Возможности:**
-- Отмена на любом шаге (`/cancel`)
-- Валидация на каждом шаге
-- Inline-клавиатуры для выбора
-- Пропуск опциональных полей (кнопка "Пропустить")
-- Предпросмотр перед созданием
-
 ### /addplan - Добавить план
 
-**Аналогичный workflow как /add:**
 - Те же шаги, но создает запись с `record_type="plan"`
 - Используется для планирования бюджета на будущие периоды
 - Позволяет создавать несколько плановых записей на один период
 
-### /summary - План&Факт
+### /summary
 
-**Multi-step Conversation:**
-1. **PERIOD_SELECTION**: Выбор периода через inline-клавиатуру
-   - Текущий месяц
-   - Текущий квартал
-   - Текущий год
-   - Пользовательский период
-2. **CUSTOM_DATES** (если выбран custom): Ввод начальной и конечной даты
-3. **DISPLAY_SUMMARY**: Отображение сводки
-
-**Отображаемые данные:**
-- Таблица план vs факт по статьям верхнего уровня
-- Отклонение (абсолютное и процентное)
-- Прогресс-бары для визуализации
-- Drill-down: клик на категорию показывает подкатегории
+Select today or the current week, month or year. The bot uses the report API for income,
+expenses, plans and leading expense categories, including archived categories.
 
 ### /edit - Редактировать/Удалить
 
@@ -298,17 +220,9 @@ bot/
 - Нельзя редактировать чужие записи
 - Подтверждение перед удалением
 
-### /settings - Настройки
+### /settings
 
-**Меню настроек (inline-клавиатура):**
-1. **Еженедельные отчеты**: Вкл/Выкл
-2. **Уведомления о бюджете**: Вкл/Выкл
-3. **Порог уведомления**: 80% / 90% / 100%
-4. **Время отчета**: 20:00 / 21:00 / 22:00 (воскресенье)
-
-**Хранение:**
-- Настройки в `context.user_data`
-- Персистентность через `persistence` в Application
+The backend stores the Telegram toggle. The remaining menu settings are local to the bot session.
 
 ## 🔧 Конфигурация
 
@@ -562,13 +476,10 @@ LOG_LEVEL=DEBUG python main.py
 4. Логи backend для деталей ошибки
 5. Сеть между ботом и backend
 
-### Еженедельные отчеты не приходят
+### Missing weekly reports
 
-**Проверьте:**
-1. Scheduler запущен (логи при старте бота)
-2. Настройки пользователя (`/settings` → еженедельные отчеты включены)
-3. Логи scheduler (ошибки выполнения задачи)
-4. Timezone настроен правильно (UTC по умолчанию)
+Check the backend scheduler, Telegram preference, Telegram connectivity and delivery marker.
+Use /report to preview the last complete week.
 
 ### Уведомления о превышении не приходят
 
@@ -589,7 +500,6 @@ LOG_LEVEL=DEBUG python main.py
 **Реализовано:**
 - **Команд:** 13 (8 основных + 5 дополнительных)
 - **Conversation Handlers:** 8 multi-step потоков
-- **Автоматических задач:** 2 (еженедельные отчеты, уведомления)
 - **API интеграций:** 15+ endpoints
 - **Тестов:** Валидация синтаксиса 100%
 
@@ -598,7 +508,6 @@ LOG_LEVEL=DEBUG python main.py
 - `httpx` - Async HTTP клиент
 - `python-dotenv` - Environment management
 - `pydantic-settings` - Type-safe configuration
-- `APScheduler` - Background jobs
 
 ## 📚 Дополнительные ресурсы
 

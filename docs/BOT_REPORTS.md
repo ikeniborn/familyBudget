@@ -1,157 +1,40 @@
-# Отчётность Telegram-бота
+# Telegram budget reports
 
-Описание всех видов отчётности в Telegram-боте Family Budget: интерактивные отчёты по командам и автоматические отчёты по расписанию. С примерами вывода и описанием проблематики.
+## Private commands
 
-> Источники: `bot/handlers/` (today, balance, summary, list, search, export), `bot/jobs/weekly_report.py`, `bot/utils/notification_service.py`, `bot/utils/scheduler.py`.
+Use /start to sign in. The shared HTTP client sends the user's bearer token and strips cookies from bearer requests.
+Paths below are relative to /api/v1. Use the same calendar timezone on the bot and backend.
 
----
+| Command | API | Result |
+| --- | --- | --- |
+| /report | GET /analytics/telegram-report without dates | The backend HTML for the last completed Monday–Sunday week. |
+| /summary | GET /analytics/telegram-report with week_start and week_end | Actual income and expenses, prorated plans and up to five leading expense categories for today or the current week, month or year. |
+| /balance | GET /analytics/telegram-report without dates | Active account balances at as_of, including transfers. The total includes accounts omitted for length. |
+| /today | GET /facts/summary and GET /facts with record_type=fact for the same day | Full totals plus a bounded list of income and expense entries. |
+| /settings | GET /users/me and PATCH /users/me/notification-preferences?enable_telegram=true or false | Both responses include enable_telegram_notifications and enable_push_notifications as booleans. A Telegram-only update preserves web push. |
 
-## Содержание
+The summary uses the API's week fields for the selected inclusive interval.
+The server groups historical categories by ID, including archived categories.
+The top categories show spending, not individual category plans.
+The backend excludes transfers and plans from actual income and expense totals.
+The transaction list omits debit and credit rows. It displays the first page (up to 1,000 records) within the Telegram limit.
+The facts list API does not expose transfer IDs. Legacy transfers mislabeled as income or expense cannot be identified in that list.
+The bot escapes dynamic labels and preserves complete rows and totals within 4,096 characters.
 
-- [Общая модель данных](#общая-модель-данных)
-- [1. Интерактивные отчёты](#1-интерактивные-отчёты-on-demand)
-  - [/today — статистика за день](#today--статистика-за-день)
-  - [/balance — баланс месяца](#balance--баланс-месяца)
-  - [/summary — План vs Факт](#summary--план-vs-факт)
-  - [/list — список фактов](#list--список-фактов)
-  - [/search — поиск](#search--поиск)
-  - [/export — выгрузка CSV](#export--выгрузка-csv)
-- [2. Автоматические отчёты](#2-автоматические-отчёты-scheduled--push)
-  - [Еженедельный отчёт](#еженедельный-отчёт-не-работает)
-  - [Бюджетные уведомления](#бюджетные-уведомления)
-- [Проблематика](#проблематика)
+## Calendar example
 
----
+For December 28 through January 3, a December plan of 62,000 and a January plan of 93,000 give
+62,000 × 4/31 + 93,000 × 3/31 = 17,000 rubles.
+The January month-to-date target is 9,000 rubles. The web chart retains its own distribution rule.
 
-## Общая модель данных
+## Scheduled delivery
 
-Все отчёты строятся из двух сущностей backend API:
+Only the backend schedules the weekly report, on Monday at 09:00 in SYSTEM_TIMEZONE.
+The backend sends HTML to eligible users and records successful deliveries by user and period.
+Manual previews do not write delivery markers. Later previews can differ after edits or account movements.
+Disabling Telegram notifications does not disable manual previews.
 
-| Сущность | Поля (ключевые) | Назначение |
-|----------|-----------------|------------|
-| **Факт** (`fact`) | `id`, `article_id`, `amount`, `fact_date`, `description`, `record_type` | Запись о деньгах |
-| **Статья** (`article`) | `id`, `name`, `type` (`income`/`expense`) | Категория |
-
-- `record_type` различает **план** (`plan`) и **факт** (`fact`) — одна сущность, два смысла.
-- `article.type` (`income`/`expense`) определяет доход/расход.
-- Суммы хранятся знаковыми, для отображения берётся `abs(amount)`.
-
-Типовой пайплайн отчёта: `list_facts()` → `list_articles()` → строится `articles_map` (id → article) → группировка → форматирование Markdown.
-
----
-
-## 1. Интерактивные отчёты (on-demand)
-
-Запускаются командой пользователя. Все требуют авторизации (`SessionManager.is_authenticated`), JWT берётся из `context.user_data`.
-
-| Команда | Файл | Период | API | Вывод |
-|---------|------|--------|-----|-------|
-| `/today` | `handlers/today.py` | Сегодня | `get_facts_summary` + `list_facts` | Текст |
-| `/balance` | `handlers/balance.py` | Текущий месяц | `get_facts_summary` | Текст |
-| `/summary` | `handlers/summary.py` | День/неделя/месяц/год | `list_facts` + `list_articles` | Inline-кнопки → текст |
-| `/list` | `handlers/list.py` | Все | `list_facts` (limit/offset) | Пагинация |
-| `/search` | `handlers/search.py` | Все | `list_facts` + фильтр | Текст |
-| `/export` | `handlers/export.py` | Все | `list_facts` + `list_articles` | CSV-файл |
-
----
-
-### /today — статистика за день
-
-Итоги дня (доходы/расходы/баланс с количеством) + полный список фактов, сгруппированный по типу.
-
-**API:** `get_facts_summary(date_from=today, date_to=today)` + `list_facts(...)`.
-
-**Пример вывода:**
-
-```
-📊 Статистика за сегодня
-📅 13.10.2025
-
-💰 Итоги:
-💵 Доходы: 5 000.00 ₽ (2 шт)
-💸 Расходы: 3 500.00 ₽ (5 шт)
-📈 Баланс: +1 500.00 ₽
-
-📋 Факты:
-
-💵 ДОХОДЫ:
-• Salary: 5 000.00 ₽
-
-💸 РАСХОДЫ:
-• Groceries: 1 250.50 ₽ - Weekly shopping
-• Transport: 150.00 ₽
-• Utilities: 2 099.50 ₽
-```
-
----
-
-### /balance — баланс месяца
-
-Сводный баланс текущего месяца: сумма доходов vs расходов vs итог. Самый лёгкий отчёт — только агрегат, без списка фактов.
-
-**API:** `get_facts_summary(date_from=начало_месяца, date_to=конец_месяца)`.
-
-**Пример вывода:**
-
-```
-💰 Баланс: Октябрь 2025
-📅 01.10.2025 — 31.10.2025
-
-💵 Доходы:  50 000.00 ₽
-💸 Расходы: 38 500.00 ₽
-
-📈 Баланс: +11 500.00 ₽
-```
-
----
-
-### /summary — План vs Факт
-
-Самый богатый отчёт. Сравнивает плановые (`record_type=plan`) и фактические (`record_type=fact`) суммы по статьям. Период выбирается inline-клавиатурой.
-
-**Поток:** `/summary` → клавиатура (Сегодня/Неделя/Месяц/Год) → `period_selected` → расчёт → текст. Реализован как `ConversationHandler` (state `SELECTING_PERIOD`).
-
-**Логика статусов:**
-
-| Раздел | Условие | Статус |
-|--------|---------|--------|
-| Доходы | факт ≥ план (≥100%) | ✅ перевыполнение |
-| Доходы | факт < план (<100%) | ⚠️ недостаток |
-| Расходы | факт ≤ план (≤100%) | ✅ экономия |
-| Расходы | факт > план (>100%) | ⚠️ превышение |
-
-**Пример вывода:**
-
-```
-📊 Сводка: План&Факт
-📅 Месяц: 01.10.2025 - 31.10.2025
-
-💰 ИТОГО:
-План:  50 000.00 ₽
-Факт:  45 500.00 ₽
-Остаток: +4 500.00 ₽ (9%)
-
-💵 ДОХОДЫ:
-• Salary
-  План:  50 000.00 ₽
-  Факт:  50 000.00 ₽
-  ✅ 100% (перевыполнение: +0.00 ₽)
-
-💸 РАСХОДЫ:
-• Food
-  План:  15 000.00 ₽
-  Факт:  12 500.00 ₽
-  ✅ 83% (экономия: 2 500.00 ₽)
-
-• Transport
-  План:  5 000.00 ₽
-  Факт:  6 000.00 ₽
-  ⚠️ 120% (превышение: +1 000.00 ₽)
-```
-
-Факт без плана помечается `ℹ️ Расход без плана` / `ℹ️ Доход без плана`.
-
----
+## Other commands
 
 ### /list — список фактов
 
@@ -218,51 +101,6 @@ Date,Category,Type,Amount,Description,ID
 
 ---
 
-## 2. Автоматические отчёты (scheduled / push)
-
-| Тип | Файл | Триггер | Статус |
-|-----|------|---------|--------|
-| Еженедельный отчёт | `jobs/weekly_report.py` | APScheduler cron: вс 20:00 | ⛔ **НЕ РАБОТАЕТ** |
-| Бюджетные уведомления | `utils/notification_service.py` | При достижении порога | ✅ Реализовано |
-
----
-
-### Еженедельный отчёт (НЕ РАБОТАЕТ)
-
-Должен раз в неделю (воскресенье 20:00, `scheduler.py:add_weekly_report_job`) присылать каждому пользователю сводку План&Факт за 7 дней + Топ-3 расхода.
-
-**Текущий статус:** код форматирования (`generate_weekly_report`, `format_weekly_report`) написан полностью, но `send_weekly_reports()` отключён ранним `return`:
-
-```python
-async def send_weekly_reports(bot, user_telegram_ids=None):
-    # FEATURE NOT IMPLEMENTED
-    logger.debug("Weekly report job skipped - feature not implemented. "
-                 "Requires persistent token storage or service account authentication.")
-    return
-    # ... недостижимый код ниже
-```
-
-**Причина блокировки:** scheduled job не имеет `context.user_data` → нет JWT пользователя. Нужен **persistent token storage** или **service-account аутентификация** (`API_INTERNAL_KEY`). Job регистрируется в `scheduler.py` с пустым `user_telegram_ids=[]`.
-
-**Планируемый вид вывода:**
-
-```
-📊 Еженедельный отчет
-📅 03.10.2025 - 09.10.2025
-
-💰 Итоги недели:
-План: 50 000.00 ₽
-Факт: 48 500.00 ₽
-✅ Экономия: +1 500.00 ₽ (3%)
-
-📊 Топ-3 расхода:
-1. Groceries: 10 000.00 ₽
-2. Transport: 5 000.00 ₽
-3. Utilities: 3 000.00 ₽
-```
-
----
-
 ### Бюджетные уведомления
 
 Push-алерт при приближении факта к плану по статье. Проверка за текущий месяц, порог по умолчанию **90%**.
@@ -294,32 +132,8 @@ Push-алерт при приближении факта к плану по ст
 
 ---
 
-## Проблематика
+## Other limitations
 
-### Критичное
-
-1. **Еженедельный отчёт не работает.** Главный proactive-отчёт отключён. Корень — отсутствие persistent token storage / service-account для scheduled jobs. Без него бот не может проактивно тянуть данные пользователей. Решение: реализовать `API_INTERNAL_KEY`-аутентификацию для job'ов (см. правило 10 в `fb-bot` skill).
-
-2. **Битая ссылка `/stats`.** `today.py` и footer'ы ссылаются на команду `/stats` («или /stats для общей статистики»), но handler **не зарегистрирован** в `bot.py`. Пользователь получает «команда не найдена». Решение: либо реализовать `/stats`, либо убрать ссылки.
-
-### Производительность
-
-3. **Перетягивание всех фактов.** `/search`, `/export`, `/summary`, бюджетные уведомления вызывают `list_facts(limit=10000)` и обрабатывают данные на стороне бота. Backend не имеет:
-   - серверного поиска (фильтрация в `/search` — client-side);
-   - серверной агрегации по статьям (группировка для `/summary` — в боте).
-
-   На больших объёмах → рост latency и нагрузки. Решение: добавить backend-эндпоинты поиска и агрегации (`GET /facts/search`, расширить `/facts/summary` группировкой по статьям).
-
-4. **N запросов статей в каждом отчёте.** Почти каждый отчёт повторно тянет `list_articles(limit=1000)`. Кандидат на кэш в `api_client` (статьи меняются редко).
-
-### UX / консистентность
-
-5. **`/help` неполон.** Не упоминает `/balance` и `/summary` — пользователь не узнаёт про главный отчёт План&Факт. Решение: дополнить `format_authenticated_help`.
-
-6. **Нет фильтра по категории/типу в отчётах.** `/list` показывает всё подряд; нельзя отфильтровать только расходы или конкретную статью. `/summary` — только по периоду.
-
-7. **Лимит вывода поиска 20 без указания усечения по сумме.** `/search` показывает «...и ещё N результатов», но без агрегата (сколько всего потрачено по найденным) — теряется аналитическая ценность.
-
-### Безопасность / надёжность
-
-8. **Fail-open в анти-дубле уведомлений.** При ошибке `check_duplicate_notification` сервис считает «не слалось» и шлёт повторно (`notification_service.py:_notification_already_sent`). Возможен спам уведомлениями при сбоях backend. Компромисс осознанный (fail-safe = доставить), но стоит ограничить rate.
+Search and export still load large lists. Search displays up to 20 results.
+The list command lacks category and type filters. These commands still fetch article metadata separately.
+The bot threshold notifier can retry a duplicate alert if the duplicate check fails.
