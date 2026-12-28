@@ -70,7 +70,7 @@ async def export_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not facts:
             await loading_msg.edit_text(
                 "📁 У вас пока нет транзакций для экспорта.\n\n"
-                "Используйте /add для добавления транзакций."
+                "Добавьте операцию в веб-приложении."
             )
             return
 

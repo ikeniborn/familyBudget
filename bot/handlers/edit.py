@@ -164,7 +164,7 @@ async def edit_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
         if not facts:
             await loading_msg.edit_text(
                 "📭 У вас пока нет транзакций.\n\n"
-                "Используйте /add для добавления первой транзакции"
+                "Добавьте операцию в веб-приложении."
             )
             return ConversationHandler.END
 

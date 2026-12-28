@@ -73,6 +73,9 @@ def format_authenticated_help(user_name: str) -> str:
 /start - Авторизация в системе
 _Войти в бот через Telegram OAuth_
 
+/report - Отчёт за прошлую неделю
+/summary - Факт и план за выбранный период
+/balance - Остатки по счетам
 /today - Статистика за сегодня
 _Просмотр доходов и расходов за текущий день_
 

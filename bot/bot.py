@@ -33,7 +33,6 @@ class BotApplication:
         """Initialize bot application."""
         self.application: Optional[Application] = None
         self.settings = settings
-        self.scheduler = None  # Will be initialized when bot starts
         logger.info("BotApplication initialized")
 
     def build_application(self) -> Application:
@@ -92,7 +91,7 @@ class BotApplication:
         from bot.handlers.start import start_handler, menu_callback_handler
         from bot.handlers.add_plan import addplan_conversation_handler
         from bot.handlers.today import today_handler
-        from bot.handlers.summary import summary_conversation_handler
+        from bot.handlers.summary import report_handler, summary_conversation_handler
         from bot.handlers.help import help_handler
         from bot.handlers.settings import settings_conversation_handler
         from bot.handlers.export import export_handler
@@ -119,6 +118,7 @@ class BotApplication:
         self.application.add_handler(CommandHandler("export", export_handler))
         logger.info("Registered /export handler")
 
+        self.application.add_handler(CommandHandler("report", report_handler))
         self.application.add_handler(CommandHandler("balance", balance_handler))
         logger.info("Registered /balance handler")
 
@@ -229,12 +229,6 @@ class BotApplication:
         # Setup Menu Button for Web Apps
         await self.setup_menu_button()
 
-        # Initialize and start scheduler
-        from bot.utils.scheduler import init_scheduler
-        self.scheduler = init_scheduler(self.application.bot)
-        self.scheduler.start()
-        logger.info("Scheduler started")
-
         # Initialize notification service
         from bot.utils.notification_service import init_notification_service
         from bot.utils.api_client import get_api_client
@@ -287,11 +281,6 @@ class BotApplication:
             return
 
         logger.info("Stopping bot...")
-
-        # Stop scheduler
-        if self.scheduler:
-            self.scheduler.shutdown(wait=True)
-            logger.info("Scheduler stopped")
 
         # Stop updater
         if self.application.updater:

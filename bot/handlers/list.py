@@ -101,7 +101,7 @@ async def display_page(message_or_query, context: ContextTypes.DEFAULT_TYPE, pag
             text = (
                 "📝 **Список фактов**\n\n"
                 "_У вас пока нет фактов_\n\n"
-                "Используйте /add для добавления фактов"
+                "Добавьте операцию в веб-приложении."
             )
             if edit_message and hasattr(message_or_query, "edit_message_text"):
                 await message_or_query.edit_message_text(text, parse_mode="Markdown")
