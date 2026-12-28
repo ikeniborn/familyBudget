@@ -202,12 +202,13 @@ class NotificationService:
             period_start=period_start,
             period_end=period_end,
         )
-        session.add(notification)
         try:
+            async with session.begin_nested():
+                session.add(notification)
+                await session.flush()
             await session.commit()
             return True
         except IntegrityError:
-            await session.rollback()
             logger.info(
                 "[SCHEDULER] Weekly report already recorded for user %s (%s..%s)",
                 user_id,
@@ -264,8 +265,12 @@ class NotificationService:
                     period_start=last_monday,
                     period_end=last_sunday,
                 )
-                pending_users = [u for u in eligible_users if u.id not in sent_user_ids]
-                if not pending_users:
+                pending_targets: list[tuple[int, int]] = [
+                    (u.id, u.telegram_id)
+                    for u in eligible_users
+                    if u.id is not None and u.telegram_id and u.id not in sent_user_ids
+                ]
+                if not pending_targets:
                     logger.info(
                         "[SCHEDULER] Weekly reports already sent to all %s eligible users for %s..%s",
                         len(eligible_users),
@@ -283,18 +288,16 @@ class NotificationService:
                 message = format_weekly_report_html(report)
 
                 sent_count = 0
-                for user in pending_users:
-                    if not user.telegram_id or user.id is None:
-                        continue
+                for user_id, telegram_id in pending_targets:
                     success = await self.send_telegram_message(
-                        telegram_id=user.telegram_id,
+                        telegram_id=telegram_id,
                         message=message,
                         parse_mode="HTML",
                     )
                     if success:
                         await self.record_weekly_report_sent(
                             session=session,
-                            user_id=user.id,
+                            user_id=user_id,
                             period_start=last_monday,
                             period_end=last_sunday,
                             plan_amount=report.week_expense_plan,
@@ -306,7 +309,7 @@ class NotificationService:
                 logger.info(
                     "[SCHEDULER] Weekly reports sent to %s/%s pending users (%s already delivered)",
                     sent_count,
-                    len(pending_users),
+                    len(pending_targets),
                     len(sent_user_ids),
                 )
 

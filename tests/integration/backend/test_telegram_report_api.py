@@ -1,17 +1,21 @@
 """Integration tests for Telegram weekly report API, /facts/summary fix, and weekly dedup constraint."""
 from __future__ import annotations
 
-from datetime import date
+from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 
 import pytest
+from apscheduler.triggers.cron import CronTrigger
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app import scheduler as scheduler_module
 from backend.app.models.article import Article
 from backend.app.models.fact import BudgetFact
 from backend.app.models.financial_center import FinancialCenter
 from backend.app.models.user import User
+from backend.app.services import notification_service as notification_service_module
 from backend.app.services.notification_service import NotificationService
 
 
@@ -356,7 +360,8 @@ class TestTelegramReportAPI:
         assert summary["balance"] == 7000
         assert summary["count_income"] == 1
         assert summary["count_expense"] == 1
-        assert summary["count_total"] == 2
+        assert summary["date_from"] == "2025-11-10"
+        assert summary["date_to"] == "2025-11-16"
 
     async def test_weekly_report_notification_dedup_constraint_and_list_api(
         self,
@@ -410,3 +415,164 @@ class TestTelegramReportAPI:
             threshold_percent=86,
         )
         assert second is False
+
+    async def test_send_weekly_reports_end_to_end_dedup_and_partial_retry(
+        self,
+        db_session: AsyncSession,
+        test_user: User,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        user2 = User(
+            telegram_id=222333444,
+            username="seconduser",
+            first_name="Second",
+            is_admin=False,
+            is_active=True,
+            enable_telegram_notifications=True,
+        )
+        user_opt_out = User(
+            telegram_id=333444555,
+            username="optoutuser",
+            first_name="OptOut",
+            is_admin=False,
+            is_active=True,
+            enable_telegram_notifications=False,
+        )
+        fc = FinancialCenter(user_id=test_user.id, name="Основная карта", is_active=True)
+        art_exp = Article(user_id=test_user.id, name="Продукты", type="expense", is_active=True)
+        db_session.add_all([user2, user_opt_out, fc, art_exp])
+        await db_session.flush()
+
+        db_session.add(
+            BudgetFact(
+                user_id=test_user.id,
+                article_id=art_exp.id,
+                financial_center_id=fc.id,
+                fact_date=date(2025, 11, 12),
+                amount=4500,
+                record_type="fact",
+            )
+        )
+        await db_session.commit()
+
+        assert test_user.id is not None and test_user.telegram_id is not None
+        assert user2.id is not None and user2.telegram_id is not None
+        assert user_opt_out.telegram_id is not None
+        user1_id, user1_tg = test_user.id, test_user.telegram_id
+        user2_id, user2_tg = user2.id, user2.telegram_id
+        optout_tg = user_opt_out.telegram_id
+
+        @asynccontextmanager
+        async def _fake_session_context():
+            yield db_session
+
+        current_time = [datetime(2025, 11, 17, 9, 0, tzinfo=UTC)]
+        monkeypatch.setattr(notification_service_module, "get_session_context", _fake_session_context)
+        monkeypatch.setattr(notification_service_module, "now_local", lambda _tz=None: current_time[0])
+
+        service = NotificationService(
+            SimpleNamespace(TELEGRAM_BOT_TOKEN="0:TEST", API_INTERNAL_KEY="k")  # type: ignore[arg-type]
+        )
+        deliveries: list[tuple[int, str, str]] = []
+        fail_for: set[int] = {user2_tg}
+
+        async def _fake_send(telegram_id: int, message: str, parse_mode: str = "Markdown") -> bool:
+            deliveries.append((telegram_id, parse_mode, message))
+            return telegram_id not in fail_for
+
+        monkeypatch.setattr(service, "send_telegram_message", _fake_send)
+
+        # Run 1: user1 succeeds, user2 fails transiently, opt-out user is skipped
+        sent_first = await service.send_weekly_reports()
+        assert sent_first == 1
+        assert {tg_id for tg_id, _, _ in deliveries} == {user1_tg, user2_tg}
+        assert optout_tg not in {tg_id for tg_id, _, _ in deliveries}
+        for _, parse_mode, msg in deliveries:
+            assert parse_mode == "HTML"
+            assert len(msg) <= 4096
+            assert "Семейный бюджет" in msg
+
+        sent_ids_after_first = await service.get_sent_weekly_report_user_ids(
+            session=db_session,
+            period_start=date(2025, 11, 10),
+            period_end=date(2025, 11, 16),
+        )
+        assert user1_id in sent_ids_after_first
+        assert user2_id not in sent_ids_after_first
+
+        # Run 2: partial retry sends only to user2; user1 is skipped by dedup
+        deliveries.clear()
+        fail_for.clear()
+        sent_second = await service.send_weekly_reports()
+        assert sent_second == 1
+        assert [tg_id for tg_id, _, _ in deliveries] == [user2_tg]
+
+        sent_ids_after_second = await service.get_sent_weekly_report_user_ids(
+            session=db_session,
+            period_start=date(2025, 11, 10),
+            period_end=date(2025, 11, 16),
+        )
+        assert {user1_id, user2_id}.issubset(sent_ids_after_second)
+
+        # Run 3: fully idempotent re-run sends nothing
+        deliveries.clear()
+        sent_third = await service.send_weekly_reports()
+        assert sent_third == 0
+        assert deliveries == []
+
+        # Run 4 (ORM rollback safety): simulate concurrent insert on user1 triggering
+        # IntegrityError + session.rollback() mid-loop and verify user2 still succeeds cleanly.
+        current_time[0] = datetime(2025, 11, 24, 9, 0, tzinfo=UTC)
+        week2_start, week2_end = date(2025, 11, 17), date(2025, 11, 23)
+        recorded = await service.record_weekly_report_sent(
+            session=db_session,
+            user_id=user1_id,
+            period_start=week2_start,
+            period_end=week2_end,
+            plan_amount=0,
+            actual_amount=0,
+            threshold_percent=0,
+        )
+        assert recorded is True
+
+        async def _empty_sent_ids(**_kwargs) -> set[int]:
+            return set()
+
+        monkeypatch.setattr(service, "get_sent_weekly_report_user_ids", _empty_sent_ids)
+        deliveries.clear()
+        sent_race = await service.send_weekly_reports()
+        assert sent_race == 2
+
+        verifier = NotificationService(
+            SimpleNamespace(TELEGRAM_BOT_TOKEN="0:TEST", API_INTERNAL_KEY="k")  # type: ignore[arg-type]
+        )
+        sent_ids_week2 = await verifier.get_sent_weekly_report_user_ids(
+            session=db_session,
+            period_start=week2_start,
+            period_end=week2_end,
+        )
+        assert {user1_id, user2_id}.issubset(sent_ids_week2)
+
+    def test_scheduler_cron_triggers_use_system_timezone(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        monkeypatch.setattr(scheduler_module, "scheduler", None)
+        monkeypatch.setattr(
+            scheduler_module,
+            "get_settings",
+            lambda: SimpleNamespace(SYSTEM_TIMEZONE="Europe/Moscow"),
+        )
+
+        sched = scheduler_module.init_scheduler()
+        assert str(sched.timezone) == "Europe/Moscow"
+
+        weekly_job = sched.get_job("send_weekly_reports")
+        assert weekly_job is not None
+        assert isinstance(weekly_job.trigger, CronTrigger)
+        assert str(weekly_job.trigger.timezone) == "Europe/Moscow"
+
+        cron_jobs = [job for job in sched.get_jobs() if isinstance(job.trigger, CronTrigger)]
+        assert len(cron_jobs) >= 10
+        for job in cron_jobs:
+            assert str(job.trigger.timezone) == "Europe/Moscow", f"Job {job.id} wrong timezone"

@@ -337,6 +337,28 @@ class TestTelegramReportHtmlFormatting(unittest.TestCase):
         self.assertIn("и ещё 40 счетов", msg)
         self.assertIn(f"<b>Итого: {format_rubles(total)} ₽</b>", msg)
 
+    def test_folded_accounts_russian_pluralization(self) -> None:
+        cases = [
+            (11, "и ещё 1 счёт"),
+            (12, "и ещё 2 счёта"),
+            (14, "и ещё 4 счёта"),
+            (15, "и ещё 5 счетов"),
+            (21, "и ещё 11 счетов"),
+            (24, "и ещё 14 счетов"),
+            (31, "и ещё 21 счёт"),
+            (32, "и ещё 22 счёта"),
+            (35, "и ещё 25 счетов"),
+        ]
+        for total_accounts, expected_fragment in cases:
+            accounts = [
+                AccountBalanceItem(id=i, name=f"Счёт {i}", balance=100, is_negative=False)
+                for i in range(1, total_accounts + 1)
+            ]
+            msg = format_weekly_report_html(
+                _make_sample_report(accounts=accounts, total_balance=total_accounts * 100)
+            )
+            self.assertIn(expected_fragment, msg, f"Failed for {total_accounts} accounts")
+
     def test_strict_tight_max_length_never_breaks_html_tags(self) -> None:
         accounts = [
             AccountBalanceItem(id=i, name=f"Счёт {i} " + ("X" * 60), balance=500, is_negative=False)

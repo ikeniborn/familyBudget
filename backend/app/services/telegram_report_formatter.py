@@ -227,6 +227,19 @@ def format_period_label(start_date: date, end_date: date) -> str:
     )
 
 
+def _pluralize_accounts(count: int) -> str:
+    """Return Russian plural form of 'счёт' for a non-negative account count."""
+    mod100 = abs(count) % 100
+    mod10 = abs(count) % 10
+    if 11 <= mod100 <= 14:
+        return "счетов"
+    if mod10 == 1:
+        return "счёт"
+    if 2 <= mod10 <= 4:
+        return "счёта"
+    return "счетов"
+
+
 def _safe_label(raw: str, max_len: int = MAX_LABEL_LEN) -> str:
     """Normalize whitespace, truncate with ellipsis, and HTML-escape a dynamic label."""
     normalized = " ".join(raw.split())
@@ -377,8 +390,10 @@ def _render_report_sections(
             )
         if hidden_accounts:
             hidden_sum = sum(acc.balance for acc in hidden_accounts)
+            hidden_count = len(hidden_accounts)
             balance_lines.append(
-                f"<i>…и ещё {len(hidden_accounts)} счетов на {format_rubles(hidden_sum)} ₽</i>"
+                f"<i>…и ещё {hidden_count} {_pluralize_accounts(hidden_count)} "
+                f"на {format_rubles(hidden_sum)} ₽</i>"
             )
         balance_lines.append(f"<b>Итого: {format_rubles(report.total_balance)} ₽</b>")
     sections.append("\n".join(balance_lines))
