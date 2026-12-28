@@ -21,6 +21,7 @@ Usage:
     opening_balance = await get_opening_balance(session, fc_id=1, year=2025, month=12)
 """
 from calendar import monthrange
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 
@@ -31,6 +32,19 @@ from backend.app.models.article import Article
 from backend.app.models.fact import BudgetFact
 from backend.app.models.financial_center import FinancialCenter
 from backend.app.models.financial_center_balance_monthly import FinancialCenterBalanceMonthly
+from backend.app.utils.timezone import now_local
+
+
+@dataclass(frozen=True)
+class AccountBalance:
+    """Computed balance snapshot for an active financial center."""
+
+    id: int
+    name: str
+    opening_balance: Decimal
+    current_balance: Decimal
+    month_movement: Decimal
+    is_negative: bool
 
 
 async def refresh_monthly_balances(
@@ -399,3 +413,97 @@ async def get_opening_balances_bulk(
             result[fc_id] = fallback_balances.get(fc_id, Decimal("0.00"))
 
     return result
+
+
+async def _get_month_movements_decimal(
+    session: AsyncSession,
+    month_start: date,
+    as_of: date,
+    financial_center_ids: list[int],
+) -> dict[int, Decimal]:
+    """Query net movements (income/credit - expense/debit) for active FCs in [month_start, as_of]."""
+    if not financial_center_ids:
+        return {}
+
+    query = (
+        select(
+            BudgetFact.financial_center_id,
+            (
+                func.sum(case((Article.type.in_(["income", "credit"]), BudgetFact.amount), else_=0))
+                - func.sum(case((Article.type.in_(["expense", "debit"]), BudgetFact.amount), else_=0))
+            ).label("balance"),
+        )
+        .select_from(BudgetFact)
+        .join(Article, BudgetFact.article_id == Article.id)
+        .where(
+            BudgetFact.fact_date >= month_start,
+            BudgetFact.fact_date <= as_of,
+            BudgetFact.record_type == "fact",
+            BudgetFact.financial_center_id.in_(financial_center_ids),
+        )
+        .group_by(BudgetFact.financial_center_id)
+    )
+    result = await session.execute(query)
+    return {
+        int(row.financial_center_id): Decimal(str(row.balance or 0))
+        for row in result.all()
+        if row.financial_center_id is not None
+    }
+
+
+async def get_account_balances(
+    session: AsyncSession,
+    as_of: date | None = None,
+) -> list[AccountBalance]:
+    """Compute opening and current balances for all active financial centers as of `as_of`.
+
+    Uses `now_local().date()` by default (respecting SYSTEM_TIMEZONE) and preserves
+    exact Decimal arithmetic across opening balances and current-month movements
+    (including credit/debit transfers between financial centers).
+    """
+    resolved_as_of = as_of or now_local().date()
+    month_start = date(resolved_as_of.year, resolved_as_of.month, 1)
+
+    fc_query = (
+        select(FinancialCenter)
+        .where(FinancialCenter.is_active)
+        .order_by(FinancialCenter.name)
+    )
+    fc_result = await session.execute(fc_query)
+    financial_centers = list(fc_result.scalars().all())
+    if not financial_centers:
+        return []
+
+    fc_ids = [fc.id for fc in financial_centers if fc.id is not None]
+    opening_balances = await get_opening_balances_bulk(
+        session=session,
+        year=resolved_as_of.year,
+        month=resolved_as_of.month,
+        financial_center_ids=fc_ids,
+    )
+    month_movements = await _get_month_movements_decimal(
+        session=session,
+        month_start=month_start,
+        as_of=resolved_as_of,
+        financial_center_ids=fc_ids,
+    )
+
+    balances: list[AccountBalance] = []
+    for fc in financial_centers:
+        if fc.id is None:
+            continue
+        opening = opening_balances.get(fc.id, Decimal("0.00"))
+        movement = month_movements.get(fc.id, Decimal("0.00"))
+        current = opening + movement
+        balances.append(
+            AccountBalance(
+                id=fc.id,
+                name=fc.name,
+                opening_balance=opening,
+                current_balance=current,
+                month_movement=abs(current - opening),
+                is_negative=current < Decimal("0"),
+            )
+        )
+
+    return balances
