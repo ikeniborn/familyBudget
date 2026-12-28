@@ -11,7 +11,7 @@ Paths below are relative to /api/v1. Use the same calendar timezone on the bot a
 | /summary | GET /analytics/telegram-report with week_start and week_end | Actual income and expenses, prorated plans and up to five leading expense categories for today or the current week, month or year. |
 | /balance | GET /analytics/telegram-report without dates | Active account balances at as_of, including transfers. The total includes accounts omitted for length. |
 | /today | GET /facts/summary and GET /facts with record_type=fact for the same day | Full totals plus a bounded list of income and expense entries. |
-| /settings | GET /users/me and PATCH /users/me/notification-preferences?enable_telegram=true or false | The server confirms the Telegram notification preference. Web push is unchanged. |
+| /settings | GET /users/me and PATCH /users/me/notification-preferences?enable_telegram=true or false | Both responses include enable_telegram_notifications and enable_push_notifications as booleans. A Telegram-only update preserves web push. |
 
 The summary uses the API's week fields for the selected inclusive interval.
 The server groups historical categories by ID, including archived categories.
