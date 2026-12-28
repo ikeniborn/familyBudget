@@ -126,7 +126,7 @@ class Runtime:
                          "-d", "postgres", stdin=stream)
 
     def check_backend(self, images):
-        override = f"services:\n  {BACKEND}:\n    networks: !override\n      private:\n        aliases: [backend]\n"
+        override = f"services:\n  {BACKEND}:\n    networks: !override\n      private:\n        gw_priority: 1\n        aliases: [backend]\n"
         atomic_write(self.state / "private.yaml", override.encode())
         # Docker retains manually attached networks on a stopped container.
         # Rebuild the quiesced backend even when both release digests match.
@@ -154,6 +154,12 @@ class Runtime:
         container = self.container(BACKEND)
         networks = json.loads(run("docker", "inspect", "-f", "{{json .NetworkSettings.Networks}}",
                                   container, capture_output=True, text=True).stdout)
+        # The private health check strips external networks. Restore Telegram before ingress.
+        proxy = "minipc-outbound-proxy"
+        model = self.compose("config", "--format", "json", images=images,
+                             capture_output=True, text=True)
+        if proxy in json.loads(model.stdout)["services"][BACKEND]["networks"] and proxy not in networks:
+            run("docker", "network", "connect", proxy, container)
         if self.ingress not in networks:
             run("docker", "network", "connect", "--alias", BACKEND, self.ingress, container)
         self.compose("up", "-d", "--wait", "--wait-timeout", "150", "--no-deps", "bot", images=images)

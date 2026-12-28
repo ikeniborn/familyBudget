@@ -71,10 +71,16 @@ class MiniPcComposeTests(unittest.TestCase):
         ).stdout)
         self.assertTrue(proxy_model["networks"]["minipc-outbound-proxy"]["external"])
         for name, service in proxy_model["services"].items():
-            self.assertEqual("minipc-outbound-proxy" in service["networks"], name == "bot")
-        bot = proxy_model["services"]["bot"]
-        self.assertEqual(bot["environment"]["TELEGRAM_PROXY_URL"], "http://192.168.70.1:18888")
-        self.assertEqual(bot["networks"]["private"]["gw_priority"], 1)
+            uses_proxy = name in {"bot", "familybudget-test-backend"}
+            self.assertEqual("minipc-outbound-proxy" in service["networks"], uses_proxy)
+            self.assertEqual("TELEGRAM_PROXY_URL" in service["environment"], uses_proxy)
+            if uses_proxy:
+                self.assertEqual(service["environment"]["TELEGRAM_PROXY_URL"],
+                                 "http://192.168.70.14:18888")
+                self.assertEqual(service["networks"]["private"]["gw_priority"], 1)
+        backend = proxy_model["services"]["familybudget-test-backend"]
+        self.assertIn("proxy-net", backend["networks"])
+        self.assertIn("backend", backend["networks"]["private"]["aliases"])
         environment.pop("TEST_SUBNET")
         result = subprocess.run(invocation + ["--quiet"], capture_output=True, text=True,
                                 env=environment)
