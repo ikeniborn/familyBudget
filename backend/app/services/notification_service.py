@@ -8,6 +8,7 @@ Handles automated notifications:
 from datetime import date, timedelta
 
 import httpx
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -19,6 +20,11 @@ from backend.app.models.fact import BudgetFact
 from backend.app.models.notification import Notification
 from backend.app.models.user import User
 from backend.app.services.telegram_auth import make_telegram_client
+from backend.app.services.telegram_report_formatter import (
+    format_weekly_report_html,
+    get_previous_week_bounds,
+)
+from backend.app.services.telegram_report_service import build_weekly_report
 from backend.app.utils.timezone import now_local
 
 logger = get_logger(__name__)
@@ -158,12 +164,65 @@ class NotificationService:
         result = await session.execute(statement)
         return list(result.scalars().all())
 
+    async def get_sent_weekly_report_user_ids(
+        self,
+        session: AsyncSession,
+        period_start: date,
+        period_end: date,
+    ) -> set[int]:
+        """Return user IDs that already received weekly_report for [period_start, period_end]."""
+        statement = select(Notification.user_id).where(
+            Notification.user_id.is_not(None),
+            Notification.article_id.is_(None),
+            Notification.notification_type == "weekly_report",
+            Notification.period_start == period_start,
+            Notification.period_end == period_end,
+        )
+        result = await session.execute(statement)
+        return {int(user_id) for user_id in result.scalars().all() if user_id is not None}
+
+    async def record_weekly_report_sent(
+        self,
+        session: AsyncSession,
+        user_id: int,
+        period_start: date,
+        period_end: date,
+        plan_amount: int,
+        actual_amount: int,
+        threshold_percent: int = 0,
+    ) -> bool:
+        """Persist per-user weekly report delivery marker for idempotency."""
+        notification = Notification(
+            user_id=user_id,
+            article_id=None,
+            notification_type="weekly_report",
+            threshold_percent=threshold_percent,
+            plan_amount=plan_amount,
+            actual_amount=actual_amount,
+            period_start=period_start,
+            period_end=period_end,
+        )
+        session.add(notification)
+        try:
+            await session.commit()
+            return True
+        except IntegrityError:
+            await session.rollback()
+            logger.info(
+                "[SCHEDULER] Weekly report already recorded for user %s (%s..%s)",
+                user_id,
+                period_start,
+                period_end,
+            )
+            return False
+
     async def send_weekly_reports(self) -> int:
         """
         Send weekly budget reports to all active users (FR-005).
 
-        Called by scheduler every Monday at 09:00 UTC.
-        Reports cover previous week (Mon-Sun).
+        Called by scheduler every Monday at 09:00 SYSTEM_TIMEZONE.
+        Reports cover previous week (Mon-Sun) and are deduplicated per
+        (user_id, period_start, period_end) in t_notification.
 
         Returns:
             int: Number of reports sent successfully
@@ -172,103 +231,83 @@ class NotificationService:
 
         try:
             async with get_session_context() as session:
-                # Calculate previous week period using SYSTEM_TIMEZONE
-                # (scheduler runs in SYSTEM_TIMEZONE, so use same for date calculations)
-                today = now_local().date()  # now_local(None) uses SYSTEM_TIMEZONE
-                days_since_monday = today.weekday()
-                last_monday = today - timedelta(days=days_since_monday + 7)
-                last_sunday = last_monday + timedelta(days=6)
+                as_of_dt = now_local()
+                last_monday, last_sunday = get_previous_week_bounds(as_of_dt.date())
 
                 logger.info(
                     "[SCHEDULER] Weekly report period: %s to %s", last_monday, last_sunday
                 )
 
-                # Get active users
                 users = await self.get_active_users(session)
-
                 if not users:
                     logger.warning("[SCHEDULER] No active users found for weekly report")
                     return 0
 
-                # Fetch all facts for previous week
-                facts_stmt = select(BudgetFact).where(
-                    BudgetFact.fact_date >= last_monday,
-                    BudgetFact.fact_date <= last_sunday,
-                )
-                facts_result = await session.execute(facts_stmt)
-                facts = list(facts_result.scalars().all())
-
-                # Calculate summary by record_type
-                plan_total = sum(
-                    abs(f.amount) for f in facts if f.record_type == "plan"
-                )
-                fact_total = sum(
-                    abs(f.amount) for f in facts if f.record_type == "fact"
-                )
-
-                # Calculate expense/income breakdown
-                expense_facts = [
-                    f for f in facts
-                    if f.record_type == "fact" and f.amount < 0
-                ]
-                income_facts = [
-                    f for f in facts
-                    if f.record_type == "fact" and f.amount > 0
-                ]
-
-                expense_total = sum(abs(f.amount) for f in expense_facts)
-                income_total = sum(abs(f.amount) for f in income_facts)
-
-                # Format weekly report message
-                message_parts = [
-                    "📊 *Еженедельный отчет по бюджету*",
-                    "",
-                    f"*Период:* {last_monday.strftime('%d.%m.%Y')} - {last_sunday.strftime('%d.%m.%Y')}",
-                    "",
-                    "*Итого:*",
-                    f"План: {plan_total:,.2f} ₽",
-                    f"Факт: {fact_total:,.2f} ₽",
-                    "",
-                    "*Детализация:*",
-                    f"Расходы: {expense_total:,.2f} ₽ ({len(expense_facts)} операций)",
-                    f"Доходы: {income_total:,.2f} ₽ ({len(income_facts)} операций)",
-                    "",
-                ]
-
-                # Calculate usage percent if plan exists
-                if plan_total > 0:
-                    usage_percent = (fact_total / plan_total) * 100
-                    message_parts.append(f"*Исполнение плана:* {usage_percent:.1f}%")
-                    message_parts.append("")
-
-                message_parts.extend([
-                    "Используйте /summary для детального анализа",
-                    "или /add для добавления новых операций",
-                ])
-
-                message = "\n".join(message_parts)
-
-                # Send to all active users
-                sent_count = 0
+                eligible_users: list[User] = []
                 for user in users:
-                    # FILTER: Check Telegram notifications enabled
                     if not user.enable_telegram_notifications:
                         logger.debug(
                             "[NOTIF_FILTER] Skipping weekly report for user %s: "
-                            "Telegram notifications disabled", user.id
+                            "Telegram notifications disabled",
+                            user.id,
                         )
                         continue
+                    if user.telegram_id and user.id is not None:
+                        eligible_users.append(user)
 
-                    if user.telegram_id:
-                        success = await self.send_telegram_message(
-                            telegram_id=user.telegram_id,
-                            message=message,
+                if not eligible_users:
+                    logger.info("[SCHEDULER] No eligible users for weekly report")
+                    return 0
+
+                sent_user_ids = await self.get_sent_weekly_report_user_ids(
+                    session=session,
+                    period_start=last_monday,
+                    period_end=last_sunday,
+                )
+                pending_users = [u for u in eligible_users if u.id not in sent_user_ids]
+                if not pending_users:
+                    logger.info(
+                        "[SCHEDULER] Weekly reports already sent to all %s eligible users for %s..%s",
+                        len(eligible_users),
+                        last_monday,
+                        last_sunday,
+                    )
+                    return 0
+
+                report = await build_weekly_report(
+                    session=session,
+                    week_start=last_monday,
+                    week_end=last_sunday,
+                    as_of_dt=as_of_dt,
+                )
+                message = format_weekly_report_html(report)
+
+                sent_count = 0
+                for user in pending_users:
+                    if not user.telegram_id or user.id is None:
+                        continue
+                    success = await self.send_telegram_message(
+                        telegram_id=user.telegram_id,
+                        message=message,
+                        parse_mode="HTML",
+                    )
+                    if success:
+                        await self.record_weekly_report_sent(
+                            session=session,
+                            user_id=user.id,
+                            period_start=last_monday,
+                            period_end=last_sunday,
+                            plan_amount=report.week_expense_plan,
+                            actual_amount=report.week_expense_fact,
+                            threshold_percent=report.week_expense_plan_percent or 0,
                         )
-                        if success:
-                            sent_count += 1
+                        sent_count += 1
 
                 logger.info(
-                    "[SCHEDULER] Weekly reports sent to %s/%s users", sent_count, len(users)
+                    "[SCHEDULER] Weekly reports sent to %s/%s pending users (%s already delivered)",
+                    sent_count,
+                    len(pending_users),
+                    len(sent_user_ids),
                 )
 
                 return sent_count

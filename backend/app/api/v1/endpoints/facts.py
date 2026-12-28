@@ -1038,9 +1038,12 @@ async def get_facts_summary(
     **Returns:**
     - 200 OK: Summary with income/expense totals and balance
     """
-    # Base query
+    # Base query: only real facts, excluding internal transfers
     # Shared family budget - NO user isolation filter
-    statement = select(BudgetFact)
+    statement = select(BudgetFact).where(
+        BudgetFact.record_type == "fact",
+        BudgetFact.transfer_id.is_(None),
+    )
 
     # Apply date filters
     if date_from:
@@ -1056,7 +1059,7 @@ async def get_facts_summary(
     result = await session.execute(statement)
     facts = result.scalars().all()
 
-    # Calculate totals by article type
+    # Calculate totals by article type (excluding debit/credit transfer types)
     total_income = 0
     total_expense = 0
     count_income = 0
@@ -1071,14 +1074,14 @@ async def get_facts_summary(
         articles_result = await session.execute(articles_stmt)
         articles = {a.id: a for a in articles_result.scalars().all()}
 
-        # Aggregate by article type
+        # Aggregate by article type (strictly income/expense, never credit/debit)
         for fact in facts:
             article = articles.get(fact.article_id)
             if article:
-                if article.type in ("income", "credit"):
+                if article.type == "income":
                     total_income += fact.amount
                     count_income += 1
-                elif article.type in ("expense", "debit"):
+                elif article.type == "expense":
                     total_expense += fact.amount
                     count_expense += 1
 
