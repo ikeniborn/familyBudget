@@ -3,6 +3,7 @@ module.exports = {
   content: [
     './frontend/web/templates/**/*.html',
     './frontend/web/static/js/**/*.js',
+    './frontend/web/static/js/bankImport/**/*.ts',
     './frontend/webapp/**/*.html',
     './frontend/webapp/static/js/**/*.js',
     './frontend/shared/**/*.js',

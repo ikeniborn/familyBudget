@@ -354,7 +354,6 @@ test('bank CSV integrity review shows rejects, excludes registry matches and bin
   const consent = page.getByRole('button', { name: 'Принять все', exact: true });
   if (await consent.isVisible()) await consent.click();
   await page.locator('#bank-selector').selectOption('1');
-  await page.locator('#upload-new-file-btn').click();
   await expect(page.locator('#csv-file')).toBeVisible();
   await page.locator('#csv-file').setInputFiles({
     name: 'statement.csv', mimeType: 'text/csv',
@@ -362,7 +361,6 @@ test('bank CSV integrity review shows rejects, excludes registry matches and bin
   });
   await page.locator('#upload-btn').click();
   await expect(page.locator('#statement-recognition')).toContainText('1');
-  await page.locator('#use-existing-mapping-btn').click();
   const report = page.locator('#bank-parse-report');
   await expect(report).toContainText('Принято: 2 из 4');
   await expect(report).toContainText('Строка 4: после отсечения копеек сумма равна нулю');
@@ -625,27 +623,24 @@ test('staging integrity guards detached selection on filter change, escapes XSS,
   if (await consent.isVisible().catch(() => false)) await consent.click();
 
   await page.locator('#bank-selector').selectOption('1');
-  // R-03: Opening Step 2 must NOT prematurely delete existing staging rows before file selection/parse
-  await page.locator('#upload-new-file-btn').click();
+  // R-03: Selecting a bank reveals direct upload workspace without prematurely deleting existing staging rows
   await expect(page.locator('#csv-file')).toBeVisible();
   expect(bulkDeletes).toEqual([]);
 
-  // R-05 + R-04: Failed analyzeFile keeps upload form visible, skips post-upload-actions, and escapes XSS in toast
+  // R-05 + R-04: Failed analyzeFile keeps upload workspace visible, skips Step 3/4, and escapes XSS in toast
   await page.locator('#csv-file').setInputFiles({
     name: 'broken.csv', mimeType: 'text/csv', buffer: Buffer.from('bad'),
   });
   await page.locator('#upload-btn').click();
   await expect(page.locator('#notification-toast')).toContainText('Bad CSV');
-  await expect(page.locator('#upload-source-csv')).toBeVisible();
-  await expect(page.locator('#post-upload-actions')).toBeHidden();
+  await expect(page.locator('#upload-workspace')).toBeVisible();
+  await expect(page.locator('#step-3-mapping')).toBeHidden();
+  await expect(page.locator('#step-4-enrichment')).toBeHidden();
   expect(await page.evaluate(() => Boolean((window as unknown as { __xssTriggered?: boolean }).__xssTriggered))).toBe(false);
 
-  // Retry after analyze succeeds -> confirm & clear happens only on parseWithMapping
+  // Retry after analyze succeeds -> W2 auto-parse triggers confirm & clear only at parse time
   analyzeShouldFail = false;
   await page.locator('#upload-btn').click();
-  await expect(page.locator('#post-upload-actions')).toBeVisible();
-  expect(bulkDeletes).toEqual([]);
-  await page.locator('#use-existing-mapping-btn').click();
   await expect(page.locator('#confirm-dialog-message')).toContainText('2');
   await page.locator('#confirm-dialog-yes').click();
   await expect.poll(() => bulkDeletes).toEqual([[101, 102]]);
@@ -677,4 +672,93 @@ test('staging integrity guards detached selection on filter change, escapes XSS,
   await page.locator('#select-102').check();
   await page.locator('#execute-import-btn').click();
   await expect(page.locator('#notification-toast')).toContainText('без счёта');
+});
+
+test('W2 on-demand mapping fallback saves and parses in one click and returns from enrichment', async ({ page }) => {
+  await page.setViewportSize(VIEWPORTS.desktop);
+  let savedMapping: Record<string, string> | null = null;
+  let parsed = false;
+
+  await page.route('**/api/v1/**', route => {
+    const url = new URL(route.request().url());
+    const method = route.request().method();
+    if (url.pathname === '/api/v1/consent/status') {
+      return route.fulfill({ json: { has_consented: true, consents: {} } });
+    }
+    if (url.pathname === '/api/v1/import/banks') {
+      return route.fulfill({ json: [{ id: 1, name: 'Новый Банк' }] });
+    }
+    if (url.pathname === '/api/v1/articles') {
+      return route.fulfill({ json: { articles: [{ id: 11, name: 'Продукты', type: 'expense', is_active: true, parent_id: null }] } });
+    }
+    if (url.pathname === '/api/v1/financial-centers') {
+      return route.fulfill({ json: [{ id: 1, name: 'Карта' }] });
+    }
+    if (url.pathname === '/api/v1/import/upload' && method === 'POST') {
+      return route.fulfill({ json: { file_id: 88, prior_imported_count: 0 } });
+    }
+    if (url.pathname === '/api/v1/import/files/88/analyze') {
+      return route.fulfill({ json: { headers: ['Дата', 'Сумма'], sample_rows: [{ Дата: '2026-11-22', Сумма: '-320' }], total_rows: 1, delimiter: ';' } });
+    }
+    if (url.pathname === '/api/v1/import/files/88/preview') {
+      if (parsed) {
+        return route.fulfill({ status: 404, json: { detail: 'Temp file already removed' } });
+      }
+      return route.fulfill({ json: { headers: ['Дата', 'Сумма'], sample_rows: [{ Дата: '2026-11-22', Сумма: '-320' }], total_rows: 1, delimiter: ';' } });
+    }
+    if (url.pathname === '/api/v1/import/mappings/1' && method === 'GET') {
+      if (!savedMapping) {
+        return route.fulfill({ status: 404, json: { detail: { default_mapping: { fact_date: 'Дата', amount: 'Сумма' } } } });
+      }
+      return route.fulfill({ json: { mapping_id: 31, mapping: savedMapping } });
+    }
+    if (url.pathname === '/api/v1/import/mappings' && method === 'POST') {
+      const payload = route.request().postDataJSON();
+      savedMapping = payload.mapping;
+      return route.fulfill({ json: { mapping_id: 31, mapping: savedMapping, transformations: payload.transformations } });
+    }
+    if (url.pathname === '/api/v1/import/files/88/parse' && method === 'POST') {
+      parsed = true;
+      return route.fulfill({ json: { success: true, total_rows: 1, total_inserted: 1, rejected_rows: [], prior_imported_count: 0 } });
+    }
+    if (url.pathname === '/api/v1/staging' && method === 'GET') {
+      return route.fulfill({
+        json: parsed
+          ? [{
+              id: 301, bank_provider_id: 1, source_row: 2, fact_date: '2026-11-22',
+              amount_string: '-320', whole_amount: '-320', original_amount: '-320', amount_difference: '0',
+              article_id: 11, financial_center_id: 1, description: 'Хлеб', matches: [], already_imported: false,
+            }]
+          : [],
+      });
+    }
+    return route.fulfill({ json: [] });
+  });
+
+  await page.goto('/import');
+  const consent = page.getByRole('button', { name: 'Принять все', exact: true });
+  if (await consent.isVisible().catch(() => false)) await consent.click();
+
+  await page.locator('#bank-selector').selectOption('1');
+  await expect(page.locator('#csv-file')).toBeVisible();
+  await page.locator('#csv-file').setInputFiles({
+    name: 'new_bank.csv', mimeType: 'text/csv', buffer: Buffer.from('Дата;Сумма\n2026-11-22;-320'),
+  });
+  await page.locator('#upload-btn').click();
+
+  // 404 saved mapping falls back to on-demand Step 3 mapping panel
+  await expect(page.locator('#step-3-mapping')).toBeVisible();
+  await expect(page.locator('#save-mapping-btn')).toHaveText('Сохранить и разобрать');
+
+  // 1-click Save & Parse moves directly to Step 4 enrichment
+  await page.locator('#save-mapping-btn').click();
+  await expect(page.locator('#step-4-enrichment')).toBeVisible();
+  await expect(page.locator('#staging-row-301')).toBeVisible();
+
+  // Opening mapping on demand from Step 4 works even after temp file removal and returns on Back
+  await page.locator('#edit-mapping-btn').click();
+  await expect(page.locator('#step-3-mapping')).toBeVisible();
+  await expect(page.locator('#save-mapping-btn')).toHaveText('Сохранить маппинг');
+  await page.locator('#mapping-back-btn').click();
+  await expect(page.locator('#step-4-enrichment')).toBeVisible();
 });
