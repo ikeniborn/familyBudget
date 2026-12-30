@@ -187,6 +187,10 @@ button.category-picker-trigger {
 
 /* Reset UA [popover] inset/margin so fixed coordinates work identically in native Popover API and Safari 14+ fallback */
 .category-combobox-popover {
+    top: auto;
+    right: auto;
+    bottom: auto;
+    left: auto;
     inset: auto;
     margin: 0;
     position: fixed;
@@ -210,20 +214,27 @@ button.category-picker-trigger {
 .category-combobox-header {
     display: flex;
     flex-direction: column;
+    flex-shrink: 0;
     gap: 0.25rem;
 }
 
 .category-combobox-list {
-    display: flex;
-    flex-direction: column;
-    gap: 0.125rem;
+    display: block;
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
     max-height: 260px;
 }
 
 .category-combobox-option {
     display: block;
+    flex-shrink: 0;
+    box-sizing: border-box;
     width: 100%;
+    min-height: 2rem;
+    margin: 0;
     text-align: left;
     padding: 0.375rem 0.5rem;
     border-radius: 0.375rem;
@@ -236,6 +247,9 @@ button.category-picker-trigger {
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
+}
+.category-combobox-option + .category-combobox-option {
+    margin-top: 0.125rem;
 }
 .category-combobox-option:hover,
 .category-combobox-option.is-active {
