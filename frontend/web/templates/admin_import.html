@@ -1300,34 +1300,10 @@ function hideStagingInfo() {
     document.getElementById('skip-to-enrichment-btn').style.display = 'none';
 }
 
-// Proceed to upload (from step 1)
+// Proceed to upload (from step 1) without deleting existing staging prematurely.
+// Existing staging for the selected bank is only cleared after explicit confirmation
+// right before parsing a newly uploaded file in parseWithMapping().
 async function proceedToUpload() {
-    // Check if staging has data for selected bank
-    try {
-        const response = await fetch('/api/v1/staging', { credentials: 'include' });
-        if (response.ok) {
-            const stagingData = await response.json();
-            const bankStagingData = stagingData.filter(r => r.bank_provider_id === selectedBankId);
-
-            if (bankStagingData.length > 0) {
-                // Ask for confirmation to clear staging
-                const confirmed = await showConfirmDialog(
-                    `Для выбранного банка в staging есть ${bankStagingData.length} записей. Они будут очищены перед загрузкой нового файла. Продолжить?`,
-                    'Подтверждение'
-                );
-
-                if (!confirmed) {
-                    return;
-                }
-
-                // Clear staging for selected bank
-                await clearStagingByBank();
-            }
-        }
-    } catch (error) {
-        console.error('Error checking staging:', error);
-    }
-
     // 🔧 FIX: Clear Step 2 state before showing
     document.getElementById('upload-form').reset();
     document.getElementById('upload-form-google-sheets').reset();
@@ -1365,34 +1341,64 @@ async function skipToEnrichment() {
     updateProgressIndicator(4);
 }
 
-async function clearStagingByBank() {
-    // Clear staging records for selected bank only (silent - no notifications)
-    try {
+async function confirmAndClearStagingByBank() {
+    if (!selectedBankId) return true;
+
+    const response = await fetch('/api/v1/staging', { credentials: 'include' });
+    if (!response.ok) {
+        throw new Error('Не удалось проверить текущий черновик staging перед разбором');
+    }
+
+    const stagingData = await response.json();
+    const bankStagingData = stagingData.filter(r => r.bank_provider_id === selectedBankId);
+    if (bankStagingData.length === 0) {
+        return true;
+    }
+
+    const confirmed = await showConfirmDialog(
+        `Для выбранного банка в staging есть ${bankStagingData.length} записей. Они будут очищены перед разбором нового файла. Продолжить?`,
+        'Подтверждение'
+    );
+    if (!confirmed) {
+        return false;
+    }
+
+    await clearStagingByBank(bankStagingData.map(r => r.id));
+    return true;
+}
+
+async function clearStagingByBank(explicitIds = null) {
+    let stagingIds = explicitIds;
+    if (!Array.isArray(stagingIds)) {
         const response = await fetch('/api/v1/staging', { credentials: 'include' });
-        if (!response.ok) return;
-
-        const stagingData = await response.json();
-        const bankStagingData = stagingData.filter(r => r.bank_provider_id === selectedBankId);
-
-        if (bankStagingData.length === 0) {
-            return; // Nothing to clear
+        if (!response.ok) {
+            throw new Error('Не удалось загрузить текущий черновик staging для очистки');
         }
+        const stagingData = await response.json();
+        stagingIds = stagingData
+            .filter(r => r.bank_provider_id === selectedBankId)
+            .map(r => r.id);
+    }
 
-        // Bulk delete with single API request
-        const stagingIds = bankStagingData.map(r => r.id);
+    if (stagingIds.length === 0) {
+        return;
+    }
 
-        await fetch('/api/v1/staging/bulk-delete', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            credentials: 'include',
-            body: JSON.stringify({ staging_ids: stagingIds })
-        });
-        // Ignore response - this is a cleanup operation
+    const deleteResponse = await fetch('/api/v1/staging/bulk-delete', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json'
+        },
+        credentials: 'include',
+        body: JSON.stringify({ staging_ids: stagingIds })
+    });
 
-    } catch (error) {
-        // Silently ignore - this is a cleanup operation before upload
+    if (!deleteResponse.ok) {
+        const errorData = await deleteResponse.json().catch(() => ({}));
+        const detail = typeof errorData.detail === 'string'
+            ? errorData.detail
+            : (errorData.detail?.message || 'Не удалось очистить предыдущий черновик staging');
+        throw new Error(detail);
     }
 }
 
@@ -1592,15 +1598,13 @@ async function uploadFromGoogleSheets(event) {
         uploadedFileId = result.file_id;
         document.getElementById('statement-recognition').textContent = priorImportNotice(result);
 
-        // Hide both upload forms
+        // Analyze CSV structure BEFORE hiding upload forms so user can retry on failure
+        await analyzeFile(uploadedFileId);
+
+        // Hide both upload forms and source selector only after analysis succeeds
         document.getElementById('upload-source-csv').style.display = 'none';
         document.getElementById('upload-source-google-sheets').style.display = 'none';
-
-        // Hide radio buttons container
         document.getElementById('upload-source-selector').style.display = 'none';
-
-        // Get CSV structure
-        await analyzeFile(uploadedFileId);
 
         // Check if mapping exists and show appropriate buttons
         await showPostUploadActions();
@@ -1609,7 +1613,9 @@ async function uploadFromGoogleSheets(event) {
 
     } catch (error) {
         console.error('Google Sheets upload error:', error);
-        showNotification(`Ошибка: ${error.message}`, 'error');
+        if (!error?.alreadyNotified) {
+            showNotification(`Ошибка: ${error.message}`, 'error');
+        }
     } finally {
         btn.disabled = false;
         btn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" /></svg> Загрузить из Google Sheets';
@@ -1660,21 +1666,22 @@ async function uploadCSV(event) {
         uploadedFileId = result.file_id;
         document.getElementById('statement-recognition').textContent = priorImportNotice(result);
 
-        // Hide upload forms and radio buttons
+        // Analyze CSV structure BEFORE hiding upload forms so user can retry on failure
+        await analyzeFile(uploadedFileId);
+
+        // Hide upload forms and radio buttons only after analysis succeeds
         document.getElementById('upload-source-csv').style.display = 'none';
         document.getElementById('upload-source-google-sheets').style.display = 'none';
-        // Hide radio buttons container
         document.getElementById('upload-source-selector').style.display = 'none';
-
-        // Get CSV structure
-        await analyzeFile(uploadedFileId);
 
         // Check if mapping exists and show appropriate buttons
         await showPostUploadActions();
 
     } catch (error) {
         console.error('Upload error:', error);
-        showNotification(`Ошибка загрузки: ${error.message}`, 'error');
+        if (!error?.alreadyNotified) {
+            showNotification(`Ошибка загрузки: ${error.message}`, 'error');
+        }
     } finally {
         uploadBtn.disabled = false;
         uploadBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" /></svg> Загрузить CSV';
@@ -1748,7 +1755,7 @@ async function checkAndSkipToEnrichment() {
 
 async function analyzeFile(fileId) {
     // Show loading notification immediately
-    showNotification('Анализ файла...', 'loading');
+    const loadingNotification = showNotification('Анализ файла...', 'loading');
 
     try {
         // Create AbortController for 30s timeout
@@ -1773,17 +1780,17 @@ async function analyzeFile(fileId) {
         csvSampleRows = data.sample_rows;
         csvDelimiter = data.delimiter;  // Save detected delimiter
 
-        // Remove loading notification
-        const loadingNotification = document.getElementById('notification-toast');
-        if (loadingNotification) {
+        // Remove loading notification only if it is still the active toast
+        if (loadingNotification?.isConnected) {
             loadingNotification.remove();
         }
 
-        // Show success message briefly
-        showNotification('Файл успешно проанализирован', 'success');
+        // Show success message briefly without removing newer toasts
+        const successNotification = showNotification('Файл успешно проанализирован', 'success');
         setTimeout(() => {
-            const successNotification = document.getElementById('notification-toast');
-            if (successNotification) successNotification.remove();
+            if (successNotification?.isConnected) {
+                successNotification.remove();
+            }
         }, 2000);
 
     } catch (error) {
@@ -1800,6 +1807,9 @@ async function analyzeFile(fileId) {
         }
 
         showNotification(errorMessage, 'error');
+        const analyzeError = new Error(errorMessage);
+        analyzeError.alreadyNotified = true;
+        throw analyzeError;
     }
 }
 
@@ -2326,6 +2336,11 @@ function renderParseReport(result) {
 }
 
 async function parseWithMapping() {
+    if (!uploadedFileId) {
+        showNotification('Сначала загрузите файл', 'error');
+        return;
+    }
+
     if (!savedMappingId) {
         // Try to save mapping first
         await saveMapping();
@@ -2336,6 +2351,11 @@ async function parseWithMapping() {
     }
 
     try {
+        const cleared = await confirmAndClearStagingByBank();
+        if (!cleared) {
+            return;
+        }
+
         const response = await fetch(`/api/v1/import/files/${uploadedFileId}/parse`, {
             method: 'POST',
             credentials: 'include',
@@ -2411,6 +2431,12 @@ function renderStagingTable() {
         try { picker.destroy(); } catch (e) { /* element already detached */ }
     });
     cellCategoryPickers.clear();
+
+    // Never retain detached cell references across table DOM rebuilds
+    spreadsheetSelectedCells = [];
+    document.querySelectorAll('.col-header.col-selected, th.col-selected').forEach(el => {
+        el.classList.remove('col-selected');
+    });
 
     tbody.innerHTML = '';
 
@@ -3044,15 +3070,38 @@ async function executeImport() {
         return;
     }
 
-    // BUG #7 FIX: Validate all selected records have a category before sending.
-    // The "Готово к импорту" counter may show records as ready even when article_id
-    // was only set locally (bulk apply BUG #6) but not persisted to backend.
+    // Validate all selected records satisfy backend confirm_staging readiness
+    // (article_id, financial_center_id, no amount_error, not already_imported)
+    const invalidStateIds = selectedIds.filter(id => {
+        const rec = stagingRecords.find(r => r.id === id);
+        return !rec || Boolean(rec.already_imported || rec.amount_error);
+    });
+    if (invalidStateIds.length > 0) {
+        showNotification(`${invalidStateIds.length} из выбранных записей недоступны для импорта (ошибка суммы или уже импортированы)`, 'error');
+        return;
+    }
+
     const missingCategory = selectedIds.filter(id => {
         const rec = stagingRecords.find(r => r.id === id);
         return !rec?.article_id;
     });
+    const missingAccount = selectedIds.filter(id => {
+        const rec = stagingRecords.find(r => r.id === id);
+        return !rec?.financial_center_id;
+    });
+    if (missingCategory.length > 0 && missingAccount.length > 0) {
+        showNotification(
+            `Не заполнены обязательные поля (без категории: ${missingCategory.length}, без счёта: ${missingAccount.length}) — заполните и повторите`,
+            'error'
+        );
+        return;
+    }
     if (missingCategory.length > 0) {
         showNotification(`${missingCategory.length} из выбранных записей без категории — задайте категорию и повторите`, 'error');
+        return;
+    }
+    if (missingAccount.length > 0) {
+        showNotification(`${missingAccount.length} из выбранных записей без счёта — выберите счёт и повторите`, 'error');
         return;
     }
 
@@ -3165,6 +3214,12 @@ async function executeImport() {
 
 // Translate backend import error messages to Russian
 function translateImportError(message) {
+    // Missing category and/or account from confirm_staging
+    const assignBothMatch = message.match(/Assign category and account to staging record (\d+)/);
+    if (assignBothMatch) {
+        return `Запись #${assignBothMatch[1]}: не выбраны категория и счёт. Назначьте категорию и счёт перед импортом.`;
+    }
+
     // Missing article_id
     const articleMatch = message.match(/Staging record (\d+) missing article_id/);
     if (articleMatch) {
@@ -3187,6 +3242,18 @@ function translateImportError(message) {
     const notFoundMatch = message.match(/Some staging records not found\. Requested: (\d+), Found: (\d+)/);
     if (notFoundMatch) {
         return `Некоторые записи не найдены. Запрошено: ${notFoundMatch[1]}, найдено: ${notFoundMatch[2]}. Обновите страницу.`;
+    }
+
+    if (message.includes('Selected staging records not found')) {
+        return 'Выбранные записи не найдены. Обновите таблицу.';
+    }
+
+    if (message.includes('Select distinct staging rows')) {
+        return 'Выберите уникальные строки для импорта.';
+    }
+
+    if (message.includes('Acknowledgment refers to an unselected row')) {
+        return 'Подтверждение совпадения относится к невыбранной строке. Обновите таблицу.';
     }
 
     // No staging records found
@@ -3327,6 +3394,11 @@ function applyFilters() {
         return true;
     });
 
+    // Clear spreadsheet cell selection whenever filter criteria re-scope visible rows
+    spreadsheetClearAllSelection();
+    spreadsheetAnchorCell = null;
+    spreadsheetCurrentColumn = null;
+
     renderStagingTable();
     updateActiveFilters();
 }
@@ -3373,7 +3445,7 @@ function clearAllFilters() {
 function updateActiveFilters() {
     const container = document.getElementById('active-filters');
     const clearBtn = document.getElementById('clear-filters-btn');
-    container.innerHTML = '';
+    container.replaceChildren();
 
     const filters = [];
 
@@ -3399,8 +3471,17 @@ function updateActiveFilters() {
     filters.forEach(f => {
         const chip = document.createElement('span');
         chip.className = 'filter-chip';
-        chip.innerHTML = `${f.label} <button onclick="event.stopPropagation();">✕</button>`;
-        chip.querySelector('button').addEventListener('click', f.clear);
+        const labelSpan = document.createElement('span');
+        labelSpan.textContent = f.label;
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.setAttribute('aria-label', `Сбросить фильтр ${f.label}`);
+        removeBtn.textContent = '✕';
+        removeBtn.addEventListener('click', (event) => {
+            event.stopPropagation();
+            f.clear();
+        });
+        chip.append(labelSpan, ' ', removeBtn);
         container.appendChild(chip);
     });
 
@@ -3437,29 +3518,6 @@ function populateCsvCategoryFilter() {
 }
 
 /**
- * Update bulk filtered articles dropdown when type is selected
- */
-function updateBulkFilteredArticles() {
-    const typeSelect = document.getElementById('bulk-filtered-type');
-    const articleSelect = document.getElementById('bulk-filtered-article');
-    const selectedType = typeSelect?.value;
-
-    if (!selectedType) {
-        articleSelect.innerHTML = '<option value="">Категория</option>';
-        articleSelect.disabled = true;
-        return;
-    }
-
-    const filteredArticles = allArticles.filter(a => a.type === selectedType);
-    const tree = buildArticleTree(filteredArticles);
-    const flatList = flattenArticleTree(tree);
-
-    articleSelect.innerHTML = '<option value="">Категория</option>' +
-        flatList.map(a => `<option value="${a.id}">${a.indent}${a.name}</option>`).join('');
-    articleSelect.disabled = false;
-}
-
-/**
  * Populate bulk filtered selects for FC and CC
  */
 function populateBulkFilteredSelects() {
@@ -3467,13 +3525,17 @@ function populateBulkFilteredSelects() {
     const ccSelect = document.getElementById('bulk-filtered-cc');
 
     if (fcSelect) {
-        fcSelect.innerHTML = '<option value="">Счёт</option>' +
-            financialCenters.map(fc => `<option value="${fc.id}">${fc.name}</option>`).join('');
+        fcSelect.replaceChildren(
+            new Option('Счёт', ''),
+            ...financialCenters.map(fc => new Option(fc.name, String(fc.id)))
+        );
     }
 
     if (ccSelect) {
-        ccSelect.innerHTML = '<option value="">МЗ</option>' +
-            costCenters.map(cc => `<option value="${cc.id}">${cc.name}</option>`).join('');
+        ccSelect.replaceChildren(
+            new Option('МЗ', ''),
+            ...costCenters.map(cc => new Option(cc.name, String(cc.id)))
+        );
     }
 }
 
@@ -3530,6 +3592,7 @@ async function applyBulkToFiltered() {
 
             const response = await fetch('/api/v1/staging/bulk-update', {
                 method: 'POST',
+                credentials: 'include',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(requestBody)
             });
@@ -3557,9 +3620,13 @@ async function applyBulkToFiltered() {
                 if (record) {
                     Object.assign(record, updates);
                 }
+                const filteredRecord = filteredRecords.find(r => r.id === id);
+                if (filteredRecord) {
+                    Object.assign(filteredRecord, updates);
+                }
             });
 
-            showNotification(`Обновлено ${result.updated_count || ids.length} записей`, 'success');
+            showNotification(`Обновлено ${result.updated_count ?? ids.length} записей`, 'success');
         } catch (error) {
             console.error('Bulk update error:', error);
             showNotification(`Ошибка: ${error.message}`, 'error');
@@ -3665,15 +3732,15 @@ function showNotification(message, type = 'info') {
     toast.id = 'notification-toast';
     toast.className = `alert ${alertClass} fixed top-4 right-4 z-[9999] max-w-md shadow-lg flex items-center gap-3`;
 
-    // Add spinner for loading type
+    // Add spinner for loading type (using safe DOM nodes, never innerHTML)
     if (type === 'loading') {
-        toast.innerHTML = `
-            <span class="loading loading-spinner loading-md"></span>
-            <span>${message}</span>
-        `;
-    } else {
-        toast.innerHTML = `<span>${message}</span>`;
+        const spinner = document.createElement('span');
+        spinner.className = 'loading loading-spinner loading-md';
+        toast.appendChild(spinner);
     }
+    const messageSpan = document.createElement('span');
+    messageSpan.textContent = String(message ?? '');
+    toast.appendChild(messageSpan);
 
     document.body.appendChild(toast);
 
@@ -3991,6 +4058,22 @@ function spreadsheetSelectRowRange(fromId, toId) {
     }
 }
 
+function pruneDetachedSpreadsheetSelection() {
+    const tbody = document.getElementById('staging-table-body');
+    spreadsheetSelectedCells = spreadsheetSelectedCells.filter(
+        cell => Boolean(cell && cell.isConnected && (!tbody || tbody.contains(cell)))
+    );
+    if (spreadsheetAnchorCell) {
+        const anchorEl = tbody?.querySelector(
+            `.cell[data-record-id="${spreadsheetAnchorCell.recordId}"][data-col="${spreadsheetAnchorCell.col}"]`
+        );
+        if (!anchorEl) {
+            spreadsheetAnchorCell = null;
+        }
+    }
+    return spreadsheetSelectedCells;
+}
+
 function spreadsheetClearAllSelection() {
     document.querySelectorAll('.selected, .selected-range, .row-selected, .col-selected').forEach(el => {
         el.classList.remove('selected', 'selected-range', 'row-selected', 'col-selected');
@@ -3998,15 +4081,18 @@ function spreadsheetClearAllSelection() {
     spreadsheetSelectedCells = [];
 }
 
-function restoreSpreadsheetSelection() {
-    const toReselect = spreadsheetSelectedCells.map(c => ({
-        recordId: c.dataset.recordId,
-        col: c.dataset.col
-    }));
+function restoreSpreadsheetSelection(savedCoords = null) {
+    const tbody = document.getElementById('staging-table-body');
+    const toReselect = Array.isArray(savedCoords)
+        ? savedCoords
+        : pruneDetachedSpreadsheetSelection().map(c => ({
+            recordId: c.dataset.recordId,
+            col: c.dataset.col
+        }));
     spreadsheetSelectedCells = [];
 
     toReselect.forEach(({ recordId, col }) => {
-        const cell = document.querySelector(`.cell[data-record-id="${recordId}"][data-col="${col}"]`);
+        const cell = tbody?.querySelector(`.cell[data-record-id="${recordId}"][data-col="${col}"]`);
         if (cell) spreadsheetSelectCell(cell);
     });
 
@@ -4125,6 +4211,7 @@ function initKeyboardShortcuts() {
 }
 
 function onSpreadsheetKeyDown(e) {
+    pruneDetachedSpreadsheetSelection();
     // Only handle if we have selected cells and focus is not in an input
     if (spreadsheetSelectedCells.length === 0) return;
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
@@ -4184,6 +4271,7 @@ function getCellValue(recordId, col) {
  */
 async function spreadsheetFillDown() {
     hideSpreadsheetContextMenu();
+    pruneDetachedSpreadsheetSelection();
     if (spreadsheetSelectedCells.length < 2) {
         showSpreadsheetAction('Выберите минимум 2 ячейки');
         return;
@@ -4239,6 +4327,7 @@ async function spreadsheetFillDown() {
  */
 async function spreadsheetFillSelection() {
     hideSpreadsheetContextMenu();
+    pruneDetachedSpreadsheetSelection();
     if (spreadsheetSelectedCells.length < 1) return;
 
     const firstCell = spreadsheetSelectedCells[0];
@@ -4276,6 +4365,7 @@ async function spreadsheetFillSelection() {
  */
 async function spreadsheetCopy() {
     hideSpreadsheetContextMenu();
+    pruneDetachedSpreadsheetSelection();
     if (spreadsheetSelectedCells.length === 0) return;
 
     const firstCell = spreadsheetSelectedCells[0];
@@ -4301,6 +4391,7 @@ async function spreadsheetCopy() {
  */
 async function spreadsheetPaste() {
     hideSpreadsheetContextMenu();
+    pruneDetachedSpreadsheetSelection();
     if (!spreadsheetClipboard) {
         showSpreadsheetAction('Буфер пуст');
         return;
@@ -4337,6 +4428,7 @@ async function spreadsheetPaste() {
  */
 async function spreadsheetClearSelection() {
     hideSpreadsheetContextMenu();
+    pruneDetachedSpreadsheetSelection();
     if (spreadsheetSelectedCells.length === 0) return;
 
     saveSpreadsheetHistory();
@@ -4388,6 +4480,7 @@ function spreadsheetSelectColumn() {
  */
 function spreadsheetSelectSimilar() {
     hideSpreadsheetContextMenu();
+    pruneDetachedSpreadsheetSelection();
     if (spreadsheetSelectedCells.length === 0) return;
 
     const firstRecordId = parseInt(spreadsheetSelectedCells[0].dataset.recordId);
@@ -4423,6 +4516,11 @@ function spreadsheetSelectSimilar() {
  * Apply updates to records via API
  */
 async function applySpreadsheetUpdates(updates) {
+    const selectionCoords = pruneDetachedSpreadsheetSelection().map(c => ({
+        recordId: c.dataset.recordId,
+        col: c.dataset.col
+    }));
+
     // Group by record
     const byRecord = {};
     updates.forEach(({ recordId, col, value }) => {
@@ -4479,17 +4577,28 @@ async function applySpreadsheetUpdates(updates) {
                     if (idx >= 0) {
                         Object.assign(stagingRecords[idx], payload);
                     }
+                    const filteredIdx = filteredRecords.findIndex(r => r.id === id);
+                    if (filteredIdx >= 0) {
+                        Object.assign(filteredRecords[filteredIdx], payload);
+                    }
+                } else {
+                    const errorData = await response.json().catch(() => ({}));
+                    const detail = typeof errorData.detail === 'string'
+                        ? errorData.detail
+                        : (errorData.detail?.message || 'Ошибка сохранения ячейки');
+                    showNotification(`Ошибка обновления: ${detail}`, 'error');
                 }
             } catch (error) {
                 console.error('Spreadsheet update error:', error);
+                showNotification(`Ошибка обновления: ${error.message}`, 'error');
             }
         }
     }
 
-    // Re-render and restore selection
+    // Re-render and restore selection only for cells still rendered in live tbody
     renderStagingTable();
     setTimeout(() => {
-        restoreSpreadsheetSelection();
+        restoreSpreadsheetSelection(selectionCoords);
         initCellSelection();
         loadColumnWidths();
     }, 10);
@@ -4500,6 +4609,7 @@ async function applySpreadsheetUpdates(updates) {
 // ==========================================================================
 
 function updateSpreadsheetStatusBar() {
+    pruneDetachedSpreadsheetSelection();
     const selectedCount = spreadsheetSelectedCells.length;
     document.getElementById('status-selected-cells').textContent =
         `${selectedCount} ${selectedCount === 1 ? 'ячейка' : 'ячеек'}`;

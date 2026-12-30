@@ -295,3 +295,147 @@ async def test_backfills_from_two_uploaders_share_month_partition(engine):
 
         a, b = await asyncio.gather(confirm(first), confirm(second))
         assert a.total_imported == b.total_imported == 1
+
+
+async def test_user_staging_patch_null_clearing_and_strict_bulk_update(
+    authenticated_client, db_session, test_user, admin_user
+):
+    from backend.app.models.cost_center import CostCenter
+
+    category = Article(user_id=test_user.id, name="User null clear cat", type="expense")
+    account = FinancialCenter(user_id=test_user.id, name="User null clear fc")
+    cost_center = CostCenter(user_id=test_user.id, name="User null clear cc")
+    db_session.add_all([category, account, cost_center])
+    await db_session.flush()
+
+    own_a = ImportStaging(
+        user_id=test_user.id,
+        fact_date=date.today(),
+        amount_string="-500.00",
+        article_id=category.id,
+        financial_center_id=account.id,
+        cost_center_id=cost_center.id,
+        budget_description="Custom desc",
+        user_comment="Note A",
+        record_type="fact",
+    )
+    own_b = ImportStaging(
+        user_id=test_user.id,
+        fact_date=date.today(),
+        amount_string="-250.00",
+        article_id=category.id,
+        financial_center_id=account.id,
+        cost_center_id=cost_center.id,
+        record_type="fact",
+    )
+    foreign = ImportStaging(
+        user_id=admin_user.id,
+        fact_date=date.today(),
+        amount_string="-100.00",
+        article_id=category.id,
+        financial_center_id=account.id,
+    )
+    db_session.add_all([own_a, own_b, foreign])
+    await db_session.flush()
+
+    # Explicit null clears nullable fields without touching omitted fields
+    patch_resp = await authenticated_client.patch(
+        f"/api/v1/staging/{own_a.id}",
+        json={"article_id": None, "cost_center_id": None, "user_comment": None},
+    )
+    assert patch_resp.status_code == 200, patch_resp.text
+    await db_session.refresh(own_a)
+    assert own_a.article_id is None
+    assert own_a.cost_center_id is None
+    assert own_a.user_comment is None
+    assert own_a.financial_center_id == account.id
+    assert own_a.budget_description == "Custom desc"
+
+    # Explicit null record_type is rejected (NOT NULL column)
+    bad_rt = await authenticated_client.patch(
+        f"/api/v1/staging/{own_a.id}",
+        json={"record_type": None},
+    )
+    assert bad_rt.status_code == 400
+
+    # Partial / cross-user ID mismatch in bulk-update fails all-or-nothing
+    partial_resp = await authenticated_client.post(
+        "/api/v1/staging/bulk-update",
+        json={"staging_ids": [own_b.id, foreign.id], "financial_center_id": None},
+    )
+    assert partial_resp.status_code == 404
+    await db_session.refresh(own_b)
+    assert own_b.financial_center_id == account.id
+
+    # Valid bulk-update clears explicit null and returns updated_count
+    bulk_resp = await authenticated_client.post(
+        "/api/v1/staging/bulk-update",
+        json={
+            "staging_ids": [own_a.id, own_b.id],
+            "article_id": None,
+            "financial_center_id": None,
+            "record_type": "plan",
+        },
+    )
+    assert bulk_resp.status_code == 200, bulk_resp.text
+    assert bulk_resp.json()["updated_count"] == 2
+    await db_session.refresh(own_a)
+    await db_session.refresh(own_b)
+    assert own_a.financial_center_id is None
+    assert own_b.article_id is None
+    assert own_b.financial_center_id is None
+    assert own_a.record_type == own_b.record_type == "plan"
+
+
+async def test_admin_staging_patch_null_clearing_and_strict_bulk_update(
+    authenticated_admin_client, db_session, admin_user, test_user
+):
+    category = Article(user_id=admin_user.id, name="Admin null clear cat", type="expense")
+    account = FinancialCenter(user_id=admin_user.id, name="Admin null clear fc")
+    db_session.add_all([category, account])
+    await db_session.flush()
+
+    admin_row = ImportStaging(
+        user_id=admin_user.id,
+        fact_date=date.today(),
+        amount_string="-700.00",
+        article_id=category.id,
+        financial_center_id=account.id,
+        budget_description="Admin desc",
+    )
+    other_row = ImportStaging(
+        user_id=test_user.id,
+        fact_date=date.today(),
+        amount_string="-300.00",
+        article_id=category.id,
+        financial_center_id=account.id,
+    )
+    db_session.add_all([admin_row, other_row])
+    await db_session.flush()
+
+    patch_resp = await authenticated_admin_client.patch(
+        f"/api/v1/admin/staging/{admin_row.id}",
+        json={"article_id": None, "budget_description": None},
+    )
+    assert patch_resp.status_code == 200, patch_resp.text
+    await db_session.refresh(admin_row)
+    assert admin_row.article_id is None
+    assert admin_row.budget_description is None
+    assert admin_row.financial_center_id == account.id
+
+    partial_resp = await authenticated_admin_client.post(
+        "/api/v1/admin/staging/bulk-update",
+        json={"staging_ids": [admin_row.id, other_row.id], "financial_center_id": None},
+    )
+    assert partial_resp.status_code == 404
+    await db_session.refresh(admin_row)
+    assert admin_row.financial_center_id == account.id
+
+    bulk_resp = await authenticated_admin_client.post(
+        "/api/v1/admin/staging/bulk-update",
+        json={"staging_ids": [admin_row.id], "financial_center_id": None},
+    )
+    assert bulk_resp.status_code == 200, bulk_resp.text
+    assert bulk_resp.json()["updated_count"] == 1
+    await db_session.refresh(admin_row)
+    assert admin_row.financial_center_id is None

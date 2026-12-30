@@ -548,3 +548,133 @@ test('enrichment sidebar keeps selection and import reachable at the last row', 
   await expect(first).toHaveCount(0);
   expect(imported).toEqual([[1, 2]]);
 });
+
+test('staging integrity guards detached selection on filter change, escapes XSS, validates account readiness, and defers draft clear to parse', async ({ page }) => {
+  await page.setViewportSize(VIEWPORTS.desktop);
+  const xssPayload = '<img src=x onerror="window.__xssTriggered=true">';
+  const rows = [
+    {
+      id: 101, bank_provider_id: 1, source_row: 2, fact_date: '2026-11-21',
+      amount_string: '-450', whole_amount: '-450', original_amount: '-450', amount_difference: '0',
+      article_id: 11, financial_center_id: 2 as number | null, cost_center_id: null,
+      description: 'Аптека', user_comment: 'Keep hidden row',
+      csv_metadata: { category: 'Здоровье' }, matches: [], already_imported: false,
+    },
+    {
+      id: 102, bank_provider_id: 1, source_row: 3, fact_date: '2026-11-21',
+      amount_string: '-800', whole_amount: '-800', original_amount: '-800', amount_difference: '0',
+      article_id: 11, financial_center_id: null as number | null, cost_center_id: null,
+      description: 'Кафе', user_comment: 'Visible row',
+      csv_metadata: { category: xssPayload }, matches: [], already_imported: false,
+    },
+  ];
+  const patches: Array<{ id: number; body: Record<string, unknown> }> = [];
+  const bulkDeletes: number[][] = [];
+  let analyzeShouldFail = true;
+
+  await page.route('**/api/v1/**', route => {
+    const url = new URL(route.request().url());
+    const method = route.request().method();
+    if (url.pathname === '/api/v1/consent/status') {
+      return route.fulfill({ json: { has_consented: true, consents: {} } });
+    }
+    if (url.pathname === '/api/v1/import/banks') {
+      return route.fulfill({ json: [{ id: 1, name: 'Банк QA' }] });
+    }
+    if (url.pathname === '/api/v1/articles') {
+      return route.fulfill({ json: { articles: [{ id: 11, name: 'Категория', type: 'expense', is_active: true, parent_id: null }] } });
+    }
+    if (url.pathname === '/api/v1/financial-centers') {
+      return route.fulfill({ json: [{ id: 2, name: `Счёт ${xssPayload}` }] });
+    }
+    if (url.pathname === '/api/v1/staging' && method === 'GET') {
+      return route.fulfill({ json: rows });
+    }
+    if (url.pathname.startsWith('/api/v1/staging/') && method === 'PATCH') {
+      const id = Number(url.pathname.split('/').pop());
+      const body = route.request().postDataJSON();
+      patches.push({ id, body });
+      const target = rows.find(r => r.id === id);
+      if (target) Object.assign(target, body);
+      return route.fulfill({ json: { message: 'Staging record updated successfully' } });
+    }
+    if (url.pathname === '/api/v1/staging/bulk-delete' && method === 'POST') {
+      bulkDeletes.push(route.request().postDataJSON().staging_ids);
+      return route.fulfill({ json: { message: 'Deleted' } });
+    }
+    if (url.pathname === '/api/v1/import/upload') {
+      return route.fulfill({ json: { file_id: 77, prior_imported_count: 0 } });
+    }
+    if (url.pathname === '/api/v1/import/files/77/analyze') {
+      if (analyzeShouldFail) {
+        return route.fulfill({ status: 400, json: { detail: `Bad CSV ${xssPayload}` } });
+      }
+      return route.fulfill({ json: { headers: ['Date', 'Amount'], sample_rows: [], total_rows: 1, delimiter: ';' } });
+    }
+    if (url.pathname === '/api/v1/import/mappings/1') {
+      return route.fulfill({ json: { mapping_id: 9, mapping: { fact_date: 'Date', amount: 'Amount' } } });
+    }
+    if (url.pathname === '/api/v1/import/files/77/parse') {
+      return route.fulfill({ json: { success: true, total_rows: 1, total_inserted: 1, rejected_rows: [], prior_imported_count: 0 } });
+    }
+    return route.fulfill({ json: [] });
+  });
+
+  await page.goto('/import');
+  const consent = page.getByRole('button', { name: 'Принять все', exact: true });
+  if (await consent.isVisible().catch(() => false)) await consent.click();
+
+  await page.locator('#bank-selector').selectOption('1');
+  // R-03: Opening Step 2 must NOT prematurely delete existing staging rows before file selection/parse
+  await page.locator('#upload-new-file-btn').click();
+  await expect(page.locator('#csv-file')).toBeVisible();
+  expect(bulkDeletes).toEqual([]);
+
+  // R-05 + R-04: Failed analyzeFile keeps upload form visible, skips post-upload-actions, and escapes XSS in toast
+  await page.locator('#csv-file').setInputFiles({
+    name: 'broken.csv', mimeType: 'text/csv', buffer: Buffer.from('bad'),
+  });
+  await page.locator('#upload-btn').click();
+  await expect(page.locator('#notification-toast')).toContainText('Bad CSV');
+  await expect(page.locator('#upload-source-csv')).toBeVisible();
+  await expect(page.locator('#post-upload-actions')).toBeHidden();
+  expect(await page.evaluate(() => Boolean((window as unknown as { __xssTriggered?: boolean }).__xssTriggered))).toBe(false);
+
+  // Retry after analyze succeeds -> confirm & clear happens only on parseWithMapping
+  analyzeShouldFail = false;
+  await page.locator('#upload-btn').click();
+  await expect(page.locator('#post-upload-actions')).toBeVisible();
+  expect(bulkDeletes).toEqual([]);
+  await page.locator('#use-existing-mapping-btn').click();
+  await expect(page.locator('#confirm-dialog-message')).toContainText('2');
+  await page.locator('#confirm-dialog-yes').click();
+  await expect.poll(() => bulkDeletes).toEqual([[101, 102]]);
+  await expect(page.locator('#staging-row-101')).toBeVisible();
+
+  // R-01: Positive Delete clears visible cell via explicit null PATCH
+  await page.locator('#staging-row-102 [data-col="comment"]').click({ position: { x: 2, y: 2 } });
+  await expect(page.locator('#status-selected-cells')).toContainText('1');
+  await page.keyboard.press('Delete');
+  await expect(page.locator('#comment-102')).toHaveValue('');
+  await expect(page.locator('#staging-row-102 [data-col="comment"]')).toHaveClass(/selected/);
+  expect(patches).toEqual([{ id: 102, body: { user_comment: null } }]);
+
+  // R-02: Select row 101 via readonly cell, then filter to row 102 -> Delete must NOT PATCH hidden row 101
+  await page.locator('#staging-row-101 [data-col="date"]').click();
+  await expect(page.locator('#status-selected-cells')).toContainText('6');
+  await page.locator('#filter-toggle').click();
+  await page.locator('#filter-csv-cat').selectOption(xssPayload);
+  await expect(page.locator('#staging-row-101')).toHaveCount(0);
+  await expect(page.locator('#status-selected-cells')).toContainText('0');
+  await page.keyboard.press('Delete');
+  expect(patches).toEqual([{ id: 102, body: { user_comment: null } }]);
+  // R-04: Filter chip renders XSS payload as literal text without injecting an <img> tag
+  await expect(page.locator('#active-filters img')).toHaveCount(0);
+  await expect(page.locator('#bulk-filtered-fc img')).toHaveCount(0);
+  expect(await page.evaluate(() => Boolean((window as unknown as { __xssTriggered?: boolean }).__xssTriggered))).toBe(false);
+
+  // R-05: Selecting row 102 (has article_id=11, missing financial_center_id=null) blocks executeImport cleanly
+  await page.locator('#select-102').check();
+  await page.locator('#execute-import-btn').click();
+  await expect(page.locator('#notification-toast')).toContainText('без счёта');
+});
