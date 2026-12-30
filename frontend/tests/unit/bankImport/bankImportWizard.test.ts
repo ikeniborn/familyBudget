@@ -104,49 +104,112 @@ function buildAdminImportFixture(): string {
         <div id="step-4-enrichment" style="display: none;">
             <section id="bank-parse-report"></section>
             <button type="button" id="edit-mapping-btn">🔗 Маппинг колонок</button>
+            <button type="button" id="ai-categorize-btn" disabled>Подобрать категории с ИИ</button>
+            <span id="ai-categorize-status"></span>
             <div id="stat-total">0</div>
             <div id="stat-filtered">0</div>
             <div id="stat-selected">0</div>
             <div id="stat-ready">0</div>
 
-            <aside id="filter-sidebar" class="filter-sidebar collapsed">
-                <input type="checkbox" id="sidebar-select-all" />
+            <div id="enrichment-toolbar" class="enrichment-toolbar" role="toolbar">
+                <button type="button" id="filter-toggle" aria-controls="enrichment-filters" aria-expanded="false">
+                    <span>Фильтры</span>
+                    <span id="active-filter-count" class="hidden">0</span>
+                </button>
+                <button type="button" id="bulk-edit-toggle" aria-controls="bulk-panel-filtered" aria-expanded="false">
+                    ⚡ Массовое изменение
+                </button>
+                <span>Найдено: <strong id="filtered-count">0</strong> из <span id="total-count">0</span></span>
+                <div id="active-filters-bar" class="active-filters-bar hidden">
+                    <div id="active-filters"></div>
+                    <button type="button" id="clear-filters-btn" style="display: none;">✕ Сбросить фильтры</button>
+                </div>
+            </div>
+
+            <div id="enrichment-filters" class="enrichment-filters-panel hidden">
+                <input type="text" id="filter-search" />
+                <select id="filter-csv-cat"><option value="">Все категории</option></select>
+                <select id="filter-status">
+                    <option value="">Все статусы</option>
+                    <option value="empty">○ Не заполнено</option>
+                    <option value="partial">◐ Частично</option>
+                    <option value="complete">● Готово</option>
+                </select>
+                <input type="radio" name="filter-amount" value="" checked />
+                <input type="radio" name="filter-amount" value="expense" />
+                <input type="radio" name="filter-amount" value="income" />
+                <input type="checkbox" id="filter-empty-type" />
+                <input type="checkbox" id="filter-empty-article" />
+                <input type="checkbox" id="filter-empty-fc" />
+            </div>
+
+            <div id="bulk-panel-filtered" class="bulk-panel-filtered hidden">
+                <select id="bulk-apply-scope">
+                    <option value="filtered" selected>отфильтрованным</option>
+                    <option value="selected">выбранным строкам</option>
+                </select>
+                <span id="bulk-filtered-count">0</span>
+                <span id="bulk-selected-count" class="hidden">0</span>
+                <select id="bulk-filtered-type">
+                    <option value="">Тип</option>
+                    <option value="expense">💸 Расход</option>
+                    <option value="income">💰 Доход</option>
+                </select>
+                <input type="hidden" id="bulk-filtered-article" value="" />
+                <button type="button" id="bulk-filtered-article-trigger" class="category-picker-trigger" aria-haspopup="listbox" aria-expanded="false">Категория</button>
+                <select id="bulk-filtered-fc"><option value="">Счёт</option></select>
+                <select id="bulk-filtered-cc"><option value="">МЗ</option></select>
+                <select id="bulk-filtered-record-type">
+                    <option value="">Тип записи</option>
+                    <option value="fact">Факт</option>
+                    <option value="plan">План</option>
+                </select>
+                <button type="button" id="bulk-apply-btn">Применить</button>
+            </div>
+
+            <div id="staging-table-scroll" class="staging-table-scroll">
+                <table id="staging-table">
+                    <thead>
+                        <tr>
+                            <th data-col="checkbox"><input type="checkbox" id="header-select-all" /></th>
+                            <th data-col="status">Проверка</th>
+                            <th data-col="date">Дата</th>
+                            <th data-col="amount">Сумма, ₽</th>
+                            <th data-col="description">Описание</th>
+                            <th data-col="csv_category">Категория (CSV)</th>
+                            <th data-col="comment">Комментарий</th>
+                            <th data-col="type">Тип</th>
+                            <th data-col="article">Категория</th>
+                            <th data-col="fc">Счет</th>
+                            <th data-col="cc">МЗ</th>
+                            <th data-col="record_type">Тип записи</th>
+                            <th data-col="actions">Действия</th>
+                        </tr>
+                    </thead>
+                    <tbody id="staging-table-body"></tbody>
+                </table>
+            </div>
+
+            <div id="enrichment-action-bar" class="enrichment-action-bar">
+                <label>
+                    <input type="checkbox" id="workspace-select-all" />
+                    <span>Выбрать все видимые</span>
+                </label>
+                <div id="spreadsheet-status-bar">
+                    <span id="status-selected-cells">0 ячеек</span>
+                    <span id="status-filled-count">0 / 0</span>
+                    <span id="status-ready-count">0</span>
+                    <div id="status-last-action"></div>
+                </div>
+                <details id="enrichment-more-actions">
+                    <summary>Другие действия</summary>
+                    <div class="enrichment-more-menu">
+                        <button type="button" id="delete-selected-btn" disabled>Удалить выбранные</button>
+                    </div>
+                </details>
                 <button type="button" id="execute-import-btn" disabled>
                     <span>Импортировать (<span id="import-selection-count">0</span>)</span>
                 </button>
-                <button type="button" id="filter-toggle" aria-expanded="false">Фильтры</button>
-                <div id="enrichment-filters">
-                    <input type="text" id="filter-search" />
-                    <select id="filter-csv-cat"><option value="">Все категории</option></select>
-                    <select id="filter-status"><option value="">Все записи</option></select>
-                    <div id="active-filters"></div>
-                    <div id="bulk-filtered-panel" style="display: none;">
-                        <span id="bulk-filtered-count">0</span>
-                        <select id="bulk-filtered-type">
-                            <option value="">-- Не менять --</option>
-                            <option value="expense">Расход</option>
-                        </select>
-                        <select id="bulk-filtered-article"><option value="">-- Не менять --</option></select>
-                        <select id="bulk-filtered-fc"><option value="">-- Не менять --</option></select>
-                        <select id="bulk-filtered-cc"><option value="">-- Не менять --</option></select>
-                    </div>
-                </div>
-            </aside>
-
-            <table id="staging-table">
-                <thead>
-                    <tr>
-                        <th><input type="checkbox" id="header-select-all" /></th>
-                    </tr>
-                </thead>
-                <tbody id="staging-table-body"></tbody>
-            </table>
-
-            <div id="spreadsheet-status-bar">
-                <span id="status-selected-cells">0 ячеек</span>
-                <span id="status-filled-count">0 / 0</span>
-                <span id="status-ready-count">0</span>
-                <div id="status-last-action"></div>
             </div>
         </div>
 

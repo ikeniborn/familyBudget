@@ -406,7 +406,10 @@ test('filtered import preview opens the last category and scopes AI to eligible 
     csv_metadata: { category: index === 0 ? 'Транспорт' : 'Покупки' },
     matches: index === 2 ? [{ id: 90, amount: '659', fact_date: '2026-11-20' }] : [],
   }));
-  const articles = [{ id: 11, name: 'Продукты', type: 'expense', is_active: true, parent_id: null }];
+  const articles = [
+    { id: 10, name: 'Питание', type: 'expense', is_active: true, parent_id: null },
+    { id: 11, name: 'Продукты', type: 'expense', is_active: true, parent_id: 10 },
+  ];
   const aiCalls: number[][] = [];
   let aiEnabled = false;
   await page.route('**/api/v1/**', route => {
@@ -423,7 +426,7 @@ test('filtered import preview opens the last category and scopes AI to eligible 
         return route.fulfill({ json: { success: true } });
       case '/api/v1/ai/categorize-import':
         aiCalls.push(route.request().postDataJSON().staging_ids);
-        return route.fulfill({ json: { processed: 1, suggestions: [{ staging_id: 2, article_id: 11, article_path: 'Продукты', confidence: 'high' }], unmatched: 0 } });
+        return route.fulfill({ json: { processed: 1, suggestions: [{ staging_id: 2, article_id: 11, article_path: 'Питание › Продукты', confidence: 'high' }], unmatched: 0 } });
       default: return route.fulfill({ json: [] });
     }
   });
@@ -432,6 +435,7 @@ test('filtered import preview opens the last category and scopes AI to eligible 
     await page.goto('/import');
     await page.locator('#bank-selector').selectOption('1');
     await page.locator('#skip-to-enrichment-btn').click();
+    await expect(page.locator('#filtered-count')).toHaveText('4');
     await expect(page.locator('#bulk-filtered-count')).toHaveText('4');
   };
   await openPreview();
@@ -442,18 +446,36 @@ test('filtered import preview opens the last category and scopes AI to eligible 
   aiEnabled = true;
   await openPreview();
   await expect(aiButton).toBeEnabled();
-  await page.locator('#filter-csv-cat').selectOption('Покупки', { force: true });
+  await page.locator('#filter-toggle').click();
+  await page.locator('#filter-csv-cat').selectOption('Покупки');
+  await page.locator('#filter-toggle').click();
+  await expect(page.locator('#enrichment-filters')).toBeHidden();
+  await expect(page.locator('#active-filters')).toContainText('Покупки');
+  await expect(page.locator('#filtered-count')).toHaveText('3');
   await expect(page.locator('#bulk-filtered-count')).toHaveText('3');
   await expect(page.locator('#staging-table-body .choices')).toHaveCount(0);
   const last = page.locator('#staging-row-4');
   await expect(last.locator('[data-col=status]')).toHaveText('Нужны категория и счёт');
   await last.getByRole('button', { name: 'Выберите категорию' }).click();
-  const menu = last.locator('.choices__list--dropdown');
-  await menu.locator('input').fill('Продукты');
-  await menu.getByRole('option', { name: 'Продукты' }).click();
+  const popover = page.locator('#bank-import-category-popover');
+  await expect(popover).toBeVisible();
+  await popover.locator('.category-combobox-search').fill('Питание Продукты');
+  await popover.getByRole('option', { name: /Продукты/ }).click();
   await expect(last.locator('[data-col=status]')).toHaveText('Нужен счёт');
+  await expect(last.getByRole('button', { name: 'Продукты' })).toHaveAttribute('title', 'Питание › Продукты');
   await expect(last.locator('[data-col=article]')).not.toHaveClass(/empty-field/);
   await expect(last.locator('[data-col=fc]')).toHaveClass(/empty-field/);
+
+  // Explicit clear via shared C2 combobox resets article_id to null, then re-selects leaf category
+  await last.getByRole('button', { name: 'Продукты' }).click();
+  await expect(popover.locator('.category-combobox-clear')).toBeVisible();
+  await popover.locator('.category-combobox-clear').click();
+  await expect(last.locator('[data-col=status]')).toHaveText('Нужны категория и счёт');
+  await last.getByRole('button', { name: 'Выберите категорию' }).click();
+  await popover.locator('.category-combobox-search').fill('Питание Продукты');
+  await popover.getByRole('option', { name: /Продукты/ }).click();
+  await expect(last.locator('[data-col=status]')).toHaveText('Нужен счёт');
+
   await aiButton.click();
   await expect(page.locator('#ai-categorize-status')).toContainText('Рекомендации: 1 из 1 · применено: 1');
   await expect(page.locator('#staging-row-2 button', { hasText: 'Продукты' })).toBeVisible();
@@ -461,12 +483,12 @@ test('filtered import preview opens the last category and scopes AI to eligible 
   await aiButton.click();
   await expect(page.locator('#ai-categorize-status')).toContainText('нет строк');
   expect(aiCalls).toEqual([[2]]);
-  await page.locator('#filter-csv-cat').selectOption('', { force: true });
+  await page.locator('#clear-filters-btn').click();
+  await expect(page.locator('#filtered-count')).toHaveText('4');
   await expect(last.getByRole('button', { name: 'Продукты' })).toBeVisible();
 });
 
-test('enrichment sidebar keeps selection and import reachable at the last row', async ({ page }) => {
-  await page.setViewportSize({ width: 1024, height: 700 });
+test('enrichment workspace keeps sticky header, selection, and import reachable across viewports', async ({ page }) => {
   const category = 'Продукты и повседневные покупки для всей семьи';
   const description = 'Длинное описание покупки со всеми подробностями из банковской выписки';
   const rows = Array.from({ length: 45 }, (_, index) => ({
@@ -493,10 +515,19 @@ test('enrichment sidebar keeps selection and import reachable at the last row', 
       default: return route.fulfill({ json: [] });
     }
   });
+
+  // 375px mobile viewport keeps mobile_restriction_alert and hides desktop/tablet wizard
+  await page.setViewportSize({ width: 375, height: 667 });
+  await page.goto('/import');
+  await expect(page.getByText('Страница недоступна на мобильных')).toBeVisible();
+  await expect(page.locator('#step-1-bank-selection')).toBeHidden();
+
+  await page.setViewportSize({ width: 1024, height: 700 });
   await page.addInitScript(() => localStorage.setItem('staging-column-widths', JSON.stringify({ article: 80 })));
   await page.goto('/import');
   await page.locator('#bank-selector').selectOption('1');
   await page.locator('#skip-to-enrichment-btn').click();
+  await expect(page.locator('#filter-sidebar')).toHaveCount(0);
   const first = page.locator('#staging-row-1');
   await expect(first.locator('[data-col=date]')).toHaveText('2026-11-20');
   await expect(first.locator('[data-col=description]')).toHaveAttribute('title', description);
@@ -511,28 +542,38 @@ test('enrichment sidebar keeps selection and import reachable at the last row', 
   };
   await expect.poll(() => trigger.evaluate(clipped)).toBe(true);
   await trigger.click();
-  await article.locator('.choices__input--cloned').press('Escape');
-  await expect.poll(() => article.locator('.choices__list--single [data-item]:visible').evaluate(clipped)).toBe(true);
+  await page.locator('#bank-import-category-popover .category-combobox-search').press('Escape');
+  await expect.poll(() => trigger.evaluate(clipped)).toBe(true);
 
-  const sidebar = page.locator('#filter-sidebar');
-  const selectAll = sidebar.getByLabel('Выбрать все видимые');
-  const submit = sidebar.locator('#execute-import-btn');
+  const actionBar = page.locator('#enrichment-action-bar');
+  const selectAll = actionBar.getByLabel('Выбрать все видимые');
+  const submit = actionBar.locator('#execute-import-btn');
+  for (const viewport of [
+    { width: 768, height: 700 },
+    { width: 1024, height: 700 },
+    { width: 1280, height: 720 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await page.locator('#staging-row-45').scrollIntoViewIfNeeded();
+    await expect(page.locator('#header-select-all')).toBeInViewport();
+    await expect(selectAll).toBeInViewport();
+    await expect(submit).toBeInViewport();
+  }
+
+  await page.setViewportSize({ width: 1024, height: 700 });
   await page.locator('#staging-row-45').scrollIntoViewIfNeeded();
-  await expect(page.locator('#header-select-all')).not.toBeInViewport();
-  await expect(selectAll).toBeInViewport({ ratio: 1 });
-  await expect(submit).toBeInViewport({ ratio: 1 });
   await expect(submit).toBeDisabled();
   await selectAll.check();
   await expect(submit).toHaveText('Импортировать (43)');
   await expect(page.locator('#header-select-all')).toBeChecked();
-  await expect(sidebar.getByText('Удалить выбранные')).toBeHidden();
-  await sidebar.getByText('Другие действия').click();
-  await sidebar.getByRole('button', { name: 'Удалить выбранные' }).click();
+  await expect(actionBar.getByRole('button', { name: 'Удалить выбранные' })).toBeHidden();
+  await actionBar.getByText('Другие действия').click();
+  await actionBar.getByRole('button', { name: 'Удалить выбранные' }).click();
   await expect(page.locator('#confirm-dialog-message')).toContainText('43');
   await page.locator('#confirm-dialog-no').click();
   expect(deleted).toEqual([]);
 
-  await sidebar.getByRole('button', { name: 'Фильтры' }).click();
+  await page.locator('#enrichment-toolbar #filter-toggle').click();
   await page.locator('#filter-csv-cat').selectOption('Магазин');
   await expect(submit).toBeDisabled();
   await page.locator('#select-1').check();

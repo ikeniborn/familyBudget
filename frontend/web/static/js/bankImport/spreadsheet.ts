@@ -8,6 +8,7 @@ import {
     COLUMN_WIDTHS_KEY,
     EDITABLE_COLUMNS,
     READONLY_COLUMNS,
+    bumpRowMutationSeq,
     getState,
 } from './state';
 import type { SpreadsheetAnchor, SpreadsheetCellUpdate } from './types';
@@ -233,7 +234,11 @@ function onCellClick(e: MouseEvent): void {
     const cell = target.closest('.cell') as HTMLElement | null;
     if (!cell) return;
 
-    if (target.tagName === 'SELECT' || target.tagName === 'INPUT') {
+    if (
+        target.tagName === 'SELECT' ||
+        target.tagName === 'INPUT' ||
+        Boolean(target.closest('.category-picker-trigger'))
+    ) {
         return;
     }
 
@@ -729,6 +734,12 @@ export async function applySpreadsheetUpdates(updates: SpreadsheetCellUpdate[]):
         if (!byRecord[recordId]) byRecord[recordId] = {};
         byRecord[recordId][col] = value;
     });
+
+    for (const [recordIdStr, fields] of Object.entries(byRecord)) {
+        if ('article' in fields || 'type' in fields) {
+            bumpRowMutationSeq(parseInt(recordIdStr, 10));
+        }
+    }
 
     for (const [recordIdStr, fields] of Object.entries(byRecord)) {
         const id = parseInt(recordIdStr, 10);

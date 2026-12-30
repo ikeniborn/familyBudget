@@ -5,18 +5,19 @@
  * POST /api/v1/ai/categorize-import for article suggestions covering the
  * eligible rows in the current preview, applies the high-confidence ones via
  * the normal PATCH /api/v1/staging/{id}, and reports the rest for manual
- * choice. Import itself still goes through the usual confirmation step, and
- * a missing/failed AI never blocks it.
+ * choice. Concurrent manual row edits made while the AI request or prior PATCHes
+ * are in flight are detected and skipped (`R-07`). Import itself still goes
+ * through the usual confirmation step, and a missing/failed AI never blocks it.
  */
 
-interface CategorySuggestion {
+export interface CategorySuggestion {
     staging_id: number;
     article_id: number;
     article_path: string;
     confidence: 'high' | 'low';
 }
 
-interface CategorizeResponse {
+export interface CategorizeResponse {
     suggestions: CategorySuggestion[];
     processed: number;
     unmatched: number;
@@ -26,6 +27,8 @@ declare global {
     interface Window {
         getImportAiStagingIds(): number[];
         loadStagingTable(): Promise<void>;
+        getImportRowMutationSeq?: (stagingId: number) => number;
+        isImportRowAiEligible?: (stagingId: number) => boolean;
     }
 }
 
@@ -77,12 +80,39 @@ async function applySuggestion(suggestion: CategorySuggestion): Promise<boolean>
     }
 }
 
-async function categorize(button: HTMLButtonElement): Promise<void> {
+function readRowMutationSeq(stagingId: number): number {
+    if (typeof window.getImportRowMutationSeq === 'function') {
+        return window.getImportRowMutationSeq(stagingId);
+    }
+    return 0;
+}
+
+function isRowStillEligible(stagingId: number, baselineSeq: Map<number, number>): boolean {
+    if (!baselineSeq.has(stagingId)) {
+        return false;
+    }
+    const expectedSeq = baselineSeq.get(stagingId);
+    if (readRowMutationSeq(stagingId) !== expectedSeq) {
+        return false;
+    }
+    if (typeof window.isImportRowAiEligible === 'function') {
+        return window.isImportRowAiEligible(stagingId);
+    }
+    return true;
+}
+
+export async function categorize(button: HTMLButtonElement): Promise<void> {
     const stagingIds = window.getImportAiStagingIds();
     if (stagingIds.length === 0) {
         setStatus('В текущем отборе нет строк для подбора категории');
         return;
     }
+
+    const baselineSeq = new Map<number, number>();
+    for (const id of stagingIds) {
+        baselineSeq.set(id, readRowMutationSeq(id));
+    }
+
     button.disabled = true;
     setStatus('Подбираю категории…');
     try {
@@ -105,14 +135,29 @@ async function categorize(button: HTMLButtonElement): Promise<void> {
         const high = data.suggestions.filter((s) => s.confidence === 'high');
         const low = data.suggestions.length - high.length;
         let applied = 0;
+        let skippedManual = 0;
+
         for (const suggestion of high) {
+            if (!isRowStillEligible(suggestion.staging_id, baselineSeq)) {
+                skippedManual += 1;
+                continue;
+            }
             if (await applySuggestion(suggestion)) {
                 applied += 1;
             }
         }
 
-        const parts = [`Рекомендации: ${data.suggestions.length} из ${data.processed}`, `применено: ${applied}`];
-        if (high.length > applied) parts.push(`не удалось сохранить: ${high.length - applied}`);
+        const failedCount = high.length - applied - skippedManual;
+        const parts = [
+            `Рекомендации: ${data.suggestions.length} из ${data.processed}`,
+            `применено: ${applied}`,
+        ];
+        if (skippedManual > 0) {
+            parts.push(`пропущено (изменено вручную): ${skippedManual}`);
+        }
+        if (failedCount > 0) {
+            parts.push(`не удалось сохранить: ${failedCount}`);
+        }
         if (low > 0) {
             parts.push(`неуверенных (проверь вручную): ${low}`);
         }
@@ -129,7 +174,7 @@ async function categorize(button: HTMLButtonElement): Promise<void> {
     }
 }
 
-async function init(): Promise<void> {
+export async function initAiImportAssist(): Promise<void> {
     const button = document.getElementById('ai-categorize-btn') as
         | HTMLButtonElement
         | null;
@@ -157,10 +202,8 @@ async function init(): Promise<void> {
 
 if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
-        void init();
+        void initAiImportAssist();
     });
 } else {
-    void init();
+    void initAiImportAssist();
 }
-
-export {};

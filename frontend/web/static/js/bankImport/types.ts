@@ -121,6 +121,8 @@ export interface PendingConfirmation {
 
 export type MappingReturnTarget = 'screen1' | 'enrichment';
 
+export type BulkApplyScope = 'filtered' | 'selected';
+
 export type UploadSource = 'csv' | 'google-sheets';
 
 export type NotificationType = 'info' | 'success' | 'warning' | 'error' | 'loading';
@@ -170,6 +172,15 @@ export type ChoicesCategoryTreeConstructor = new (
     selector: string,
     options: ChoicesCategoryTreeOptions
 ) => ChoicesCategoryTreeInstance;
+
+export interface CategoryComboboxOption {
+    id: number;
+    name: string;
+    type: string;
+    parentPath: string;
+    fullPath: string;
+    searchText: string;
+}
 
 export interface PopoverCapableElement extends HTMLElement {
     showPopover?: () => void;

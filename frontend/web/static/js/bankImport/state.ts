@@ -77,6 +77,11 @@ export interface BankImportState {
     // Category pickers
     cellCategoryPickers: Map<number, ChoicesCategoryTreeInstance>;
     bulkFilteredCategoryTree: ChoicesCategoryTreeInstance | null;
+    closeCategoryPopoverCallback: (() => void) | null;
+
+    // Row-level local edit tracking for AI concurrent-edit guard (R-07)
+    aiSessionEpoch: number;
+    rowMutationSeq: Record<number, number>;
 
     // Listener registration guards
     boundSelectionTbodies: WeakSet<HTMLElement>;
@@ -133,6 +138,10 @@ const state: BankImportState = {
 
     cellCategoryPickers: new Map<number, ChoicesCategoryTreeInstance>(),
     bulkFilteredCategoryTree: null,
+    closeCategoryPopoverCallback: null,
+
+    aiSessionEpoch: 0,
+    rowMutationSeq: {},
 
     boundSelectionTbodies: new WeakSet<HTMLElement>(),
     boundContextMenuTbodies: new WeakSet<HTMLElement>(),
@@ -173,6 +182,7 @@ export function logImportDebug(...args: unknown[]): void {
  * responses from an abandoned bank/file/workflow never overwrite live UI state.
  */
 export function invalidateInFlightRequests(): void {
+    state.aiSessionEpoch += 1;
     state.bankSelectionSeq += 1;
     if (state.bankSelectionAbort) {
         state.bankSelectionAbort.abort();
@@ -200,7 +210,23 @@ export function invalidateInFlightRequests(): void {
     }
 }
 
+export function bumpRowMutationSeq(stagingId: number): void {
+    const prev = state.rowMutationSeq[stagingId] ?? 0;
+    state.rowMutationSeq[stagingId] = prev + 1;
+}
+
+export function getImportRowMutationSeq(stagingId: number): number {
+    return state.aiSessionEpoch * 1000000 + (state.rowMutationSeq[stagingId] ?? 0);
+}
+
 export function destroyAllCategoryPickers(): void {
+    if (state.closeCategoryPopoverCallback) {
+        try {
+            state.closeCategoryPopoverCallback();
+        } catch {
+            // Ignore popover close errors during teardown
+        }
+    }
     state.cellCategoryPickers.forEach((picker) => {
         try {
             picker.destroy();
@@ -238,6 +264,7 @@ export function resetWorkflowState(preserveReferenceData = true): void {
     state.filteredRecords = [];
     state.pendingConfirmation = null;
     state.rowArticleTypes = {};
+    state.rowMutationSeq = {};
     state.mappingReturnTarget = 'screen1';
 
     state.spreadsheetSelectedCells = [];

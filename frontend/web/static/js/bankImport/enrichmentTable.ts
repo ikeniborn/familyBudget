@@ -3,9 +3,12 @@
  */
 
 import {
+    applyTriggerLabelForArticle,
+    closeCategoryPopover,
     getBulkFilteredArticleId,
     initBulkFilteredCategoryTree,
-    initCellCategoryPicker,
+    openCellCategoryPicker,
+    refreshCellCategoryTrigger,
     updateCellCategoryType,
 } from './categoryPicker';
 import {
@@ -14,8 +17,8 @@ import {
     spreadsheetClearAllSelection,
     updateSpreadsheetStatusBar,
 } from './spreadsheet';
-import { getGlobalBridge, getState } from './state';
-import type { RegistryMatch, StagingRecord } from './types';
+import { bumpRowMutationSeq, getGlobalBridge, getState } from './state';
+import type { BulkApplyScope, RegistryMatch, StagingRecord } from './types';
 import {
     BANK_ROW_REASONS,
     bankAmountLabel,
@@ -122,6 +125,7 @@ export function renderStagingTable(): void {
     const tbody = document.getElementById('staging-table-body');
     if (!tbody) return;
 
+    closeCategoryPopover(false);
     state.cellCategoryPickers.forEach((picker) => {
         try {
             picker.destroy();
@@ -165,6 +169,19 @@ export function getImportAiStagingIds(): number[] {
                 !row.matches?.length
         )
         .map((row) => row.id);
+}
+
+export function isImportRowAiEligible(stagingId: number): boolean {
+    const state = getState();
+    if (!state.selectedBankId) return false;
+    const row = state.stagingRecords.find((r) => r.id === stagingId);
+    if (!row) return false;
+    return Boolean(
+        !row.article_id &&
+            !row.already_imported &&
+            !row.amount_error &&
+            !row.matches?.length
+    );
 }
 
 export function createStagingRow(record: StagingRecord, _index = 0): HTMLTableRowElement {
@@ -351,21 +368,18 @@ export function createStagingRow(record: StagingRecord, _index = 0): HTMLTableRo
 }
 
 export function createArticleSelect(record: StagingRecord): HTMLDivElement {
-    const state = getState();
     const wrapper = document.createElement('div');
     wrapper.id = `article-${record.id}`;
     wrapper.className = 'article-cell-picker';
 
     const trigger = document.createElement('button');
     trigger.type = 'button';
-    trigger.className = 'select select-bordered select-sm w-full text-left';
+    trigger.className = 'select select-bordered select-sm w-full text-left category-picker-trigger';
     trigger.setAttribute('aria-haspopup', 'listbox');
-    trigger.textContent = record.article_id
-        ? state.allArticles.find((article) => article.id === record.article_id)?.name ||
-          `Категория #${record.article_id}`
-        : 'Выберите категорию';
+    trigger.setAttribute('aria-expanded', 'false');
+    applyTriggerLabelForArticle(trigger, record.article_id, 'Выберите категорию');
     trigger.onclick = () => {
-        void initCellCategoryPicker(record, trigger, (recId, artId) => {
+        openCellCategoryPicker(record.id, trigger, (recId, artId) => {
             void updateStagingField(recId, 'article_id', artId);
         });
     };
@@ -379,8 +393,6 @@ export function createFCSelect(record: StagingRecord): HTMLSelectElement {
     const select = document.createElement('select');
     select.id = `fc-${record.id}`;
     select.className = 'select select-bordered select-sm w-full';
-    select.style.height = '3rem';
-    select.style.minHeight = '3rem';
 
     const emptyOption = document.createElement('option');
     emptyOption.value = '';
@@ -409,8 +421,6 @@ export function createCCSelect(record: StagingRecord): HTMLSelectElement {
     const select = document.createElement('select');
     select.id = `cc-${record.id}`;
     select.className = 'select select-bordered select-sm w-full';
-    select.style.height = '3rem';
-    select.style.minHeight = '3rem';
 
     const emptyOption = document.createElement('option');
     emptyOption.value = '';
@@ -437,9 +447,7 @@ export function createCCSelect(record: StagingRecord): HTMLSelectElement {
 export function createRecordTypeSelect(record: StagingRecord): HTMLSelectElement {
     const select = document.createElement('select');
     select.id = `record-type-${record.id}`;
-    select.className = 'select select-bordered select-sm w-28';
-    select.style.height = '3rem';
-    select.style.minHeight = '3rem';
+    select.className = 'select select-bordered select-sm w-full';
 
     const options = [
         { value: 'fact', label: 'Факт' },
@@ -496,9 +504,7 @@ export function createTypeSelect(record: StagingRecord): HTMLSelectElement {
     const state = getState();
     const select = document.createElement('select');
     select.id = `article-type-${record.id}`;
-    select.className = 'select select-bordered select-sm w-28';
-    select.style.height = '3rem';
-    select.style.minHeight = '3rem';
+    select.className = 'select select-bordered select-sm w-full';
 
     const amount = parseFloat(String(record.amount_string || '0').replace(',', '.'));
     const defaultType = amount < 0 ? 'expense' : 'income';
@@ -590,6 +596,9 @@ export async function updateStagingField(
     value: string | number | null
 ): Promise<void> {
     const state = getState();
+    if (fieldName === 'article_id') {
+        bumpRowMutationSeq(stagingId);
+    }
     try {
         const parsedValue =
             value !== null && value !== '' ? parseInt(String(value), 10) : null;
@@ -620,9 +629,15 @@ export async function updateStagingField(
             filteredRecord[fieldName] = normalized;
         }
 
+        if (fieldName === 'article_id') {
+            refreshCellCategoryTrigger(stagingId);
+        }
         updateRowStatusIndicator(stagingId);
         updateStats();
     } catch (error) {
+        if (fieldName === 'article_id') {
+            refreshCellCategoryTrigger(stagingId);
+        }
         console.error('Update field error:', error);
         const msg = error instanceof Error ? error.message : String(error);
         showNotification(`Ошибка обновления: ${msg}`, 'error');
@@ -660,6 +675,7 @@ export function updateRowStatusIndicator(recordId: number): void {
 export async function deleteStagingRecord(stagingId: number): Promise<void> {
     if (!confirm('Удалить эту запись?')) return;
 
+    bumpRowMutationSeq(stagingId);
     try {
         const response = await fetch(`/api/v1/staging/${stagingId}`, {
             method: 'DELETE',
@@ -693,6 +709,7 @@ export async function deleteSelectedRecords(): Promise<void> {
     );
     if (!confirmed) return;
 
+    selectedIds.forEach((id) => bumpRowMutationSeq(id));
     try {
         const response = await fetch('/api/v1/staging/bulk-delete', {
             method: 'POST',
@@ -997,7 +1014,7 @@ export function updateStats(): void {
         '#staging-table tbody input[type="checkbox"]:enabled'
     ).length;
 
-    for (const id of ['header-select-all', 'sidebar-select-all']) {
+    for (const id of ['header-select-all', 'workspace-select-all', 'sidebar-select-all']) {
         const checkbox = document.getElementById(id) as HTMLInputElement | null;
         if (!checkbox) continue;
         checkbox.disabled = selectable === 0;
@@ -1033,6 +1050,9 @@ export function updateStats(): void {
     if (filteredCount) filteredCount.textContent = String(filtered);
     const totalCount = document.getElementById('total-count');
     if (totalCount) totalCount.textContent = String(total);
+
+    updateBulkPanel();
+    updateSpreadsheetStatusBar();
 }
 
 export function hasActiveFilters(): boolean {
@@ -1133,21 +1153,50 @@ export function applyFilters(): void {
     updateActiveFilters();
 }
 
-export function toggleFilterSidebar(): void {
-    const sidebar = document.getElementById('filter-sidebar');
-    if (!sidebar) return;
-    const collapsed = sidebar.classList.toggle('collapsed');
+export function toggleFilterPanel(): void {
+    const panel = document.getElementById('enrichment-filters');
+    if (!panel) return;
+    const isHidden = panel.classList.toggle('hidden');
+    const expanded = !isHidden;
     const toggleBtn = document.getElementById('filter-toggle');
-    toggleBtn?.setAttribute('aria-expanded', String(!collapsed));
-    localStorage.setItem('filterSidebarCollapsed', String(sidebar.classList.contains('collapsed')));
+    toggleBtn?.setAttribute('aria-expanded', String(expanded));
+    toggleBtn?.classList.toggle('btn-active', expanded);
+    try {
+        localStorage.setItem('enrichmentFiltersExpanded', String(expanded));
+    } catch {
+        // Ignore storage quota errors
+    }
 }
 
-export function restoreFilterSidebarState(): void {
-    const sidebar = document.getElementById('filter-sidebar');
-    if (sidebar && localStorage.getItem('filterSidebarCollapsed') === 'false') {
-        sidebar.classList.remove('collapsed');
-        const toggleBtn = document.getElementById('filter-toggle');
-        toggleBtn?.setAttribute('aria-expanded', 'true');
+export const toggleFilterSidebar = toggleFilterPanel;
+
+export function restoreFilterPanelState(): void {
+    const panel = document.getElementById('enrichment-filters');
+    if (!panel) return;
+    let expanded = false;
+    try {
+        expanded = localStorage.getItem('enrichmentFiltersExpanded') === 'true';
+    } catch {
+        expanded = false;
+    }
+    panel.classList.toggle('hidden', !expanded);
+    const toggleBtn = document.getElementById('filter-toggle');
+    toggleBtn?.setAttribute('aria-expanded', String(expanded));
+    toggleBtn?.classList.toggle('btn-active', expanded);
+}
+
+export const restoreFilterSidebarState = restoreFilterPanelState;
+
+export function toggleBulkPanel(): void {
+    const panel = document.getElementById('bulk-panel-filtered');
+    if (!panel) return;
+    const isHidden = panel.classList.toggle('hidden');
+    const expanded = !isHidden;
+    const toggleBtn = document.getElementById('bulk-edit-toggle');
+    toggleBtn?.setAttribute('aria-expanded', String(expanded));
+    toggleBtn?.classList.toggle('btn-active', expanded);
+    if (!expanded) {
+        closeCategoryPopover(false);
     }
 }
 
@@ -1281,15 +1330,43 @@ export function updateActiveFilters(): void {
         container.appendChild(chip);
     });
 
+    const activeBar = document.getElementById('active-filters-bar');
+    if (activeBar) {
+        activeBar.classList.toggle('hidden', filters.length === 0);
+    }
+
+    const activeCountBadge = document.getElementById('active-filter-count');
+    if (activeCountBadge) {
+        activeCountBadge.textContent = String(filters.length);
+        activeCountBadge.classList.toggle('hidden', filters.length === 0);
+    }
+
     if (clearBtn) {
-        clearBtn.style.display = filters.length > 0 ? 'block' : 'none';
+        clearBtn.style.display = filters.length > 0 ? 'inline-flex' : 'none';
     }
 }
 
+export function getBulkApplyScope(): BulkApplyScope {
+    const scopeEl = document.getElementById('bulk-apply-scope') as HTMLSelectElement | null;
+    return scopeEl?.value === 'selected' ? 'selected' : 'filtered';
+}
+
 export function updateBulkPanel(): void {
+    const filteredLen = getState().filteredRecords.length;
+    const selectedLen = getSelectedIds().length;
+    const scope = getBulkApplyScope();
+
     const countEl = document.getElementById('bulk-filtered-count');
     if (countEl) {
-        countEl.textContent = String(getState().filteredRecords.length);
+        countEl.textContent = String(filteredLen);
+    }
+    const selectedCountEl = document.getElementById('bulk-selected-count');
+    if (selectedCountEl) {
+        selectedCountEl.textContent = String(selectedLen);
+        selectedCountEl.classList.toggle('hidden', scope !== 'selected');
+    }
+    if (countEl) {
+        countEl.classList.toggle('hidden', scope === 'selected' && Boolean(selectedCountEl));
     }
 }
 
@@ -1344,8 +1421,19 @@ export function populateBulkFilteredSelects(): void {
 
 export async function applyBulkToFiltered(): Promise<void> {
     const state = getState();
-    if (state.filteredRecords.length === 0) {
-        showNotification('Нет отфильтрованных записей для обновления', 'warning');
+    const scope = getBulkApplyScope();
+    const ids =
+        scope === 'selected'
+            ? getSelectedIds()
+            : state.filteredRecords.map((r) => r.id);
+
+    if (ids.length === 0) {
+        showNotification(
+            scope === 'selected'
+                ? 'Выберите строки чекбоксами для массового изменения'
+                : 'Нет отфильтрованных записей для обновления',
+            'warning'
+        );
         return;
     }
 
@@ -1365,12 +1453,14 @@ export async function applyBulkToFiltered(): Promise<void> {
         return;
     }
 
-    const ids = state.filteredRecords.map((r) => r.id);
-
     const requestBody: Record<string, unknown> = {
         staging_ids: ids,
     };
     const updates: Partial<StagingRecord> = {};
+
+    if (articleId || articleType) {
+        ids.forEach((id) => bumpRowMutationSeq(id));
+    }
 
     if (articleId) {
         const parsed = parseInt(String(articleId), 10);
@@ -1469,6 +1559,7 @@ export async function deleteFilteredRecords(): Promise<void> {
     );
     if (!confirmed) return;
 
+    selectedIds.forEach((id) => bumpRowMutationSeq(id));
     try {
         showNotification('Удаление записей...', 'loading');
 

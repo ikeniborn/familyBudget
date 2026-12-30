@@ -19,7 +19,7 @@ import {
     uploadCSV,
     uploadFromGoogleSheets,
 } from '../bankAndUpload';
-import { updateBulkFilteredArticles } from '../categoryPicker';
+import { openBulkCategoryPicker, updateBulkFilteredArticles } from '../categoryPicker';
 import {
     backFromMapping,
     onDelimiterChange,
@@ -39,10 +39,14 @@ import {
     deleteStagingRecord,
     executeImport,
     getImportAiStagingIds,
+    isImportRowAiEligible,
     loadStagingTable,
     loadStagingTableByBank,
+    toggleBulkPanel,
+    toggleFilterPanel,
     toggleFilterSidebar,
     toggleSelectAll,
+    updateBulkPanel,
     updateStagingComment,
     updateStagingField,
     updateStagingRecordType,
@@ -56,14 +60,17 @@ import {
     spreadsheetSelectColumn,
     spreadsheetSelectSimilar,
 } from '../spreadsheet';
+import { getImportRowMutationSeq } from '../state';
 
 export function registerWindowExports(): void {
     const win = window as unknown as Record<string, unknown>;
 
-    // Mandatory cross-bundle contracts (aiImportAssist.min.js)
+    // Mandatory cross-bundle contracts (aiImportAssist.min.js) + local-edit guard helpers (R-07)
     win.getImportAiStagingIds = getImportAiStagingIds;
     win.loadStagingTable = loadStagingTable;
     win.loadStagingTableByBank = loadStagingTableByBank;
+    win.getImportRowMutationSeq = getImportRowMutationSeq;
+    win.isImportRowAiEligible = isImportRowAiEligible;
 
     // Screen 1: Bank selection, modals & direct upload
     win.onBankSelected = onBankSelected;
@@ -89,10 +96,14 @@ export function registerWindowExports(): void {
     win.showMappingStep = showMappingStep;
     win.showColumnMapping = showColumnMapping;
 
-    // Enrichment table, filters & bulk actions
+    // Enrichment workspace, filters & bulk actions
     win.toggleSelectAll = toggleSelectAll;
     win.executeImport = executeImport;
+    win.toggleFilterPanel = toggleFilterPanel;
     win.toggleFilterSidebar = toggleFilterSidebar;
+    win.toggleBulkPanel = toggleBulkPanel;
+    win.updateBulkPanel = updateBulkPanel;
+    win.openBulkCategoryPicker = openBulkCategoryPicker;
     win.applyFilters = applyFilters;
     win.clearAllFilters = clearAllFilters;
     win.updateBulkFilteredArticles = updateBulkFilteredArticles;
