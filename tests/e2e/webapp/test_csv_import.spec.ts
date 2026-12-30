@@ -648,17 +648,26 @@ test('staging integrity guards detached selection on filter change, escapes XSS,
   await page.locator('#use-existing-mapping-btn').click();
   await expect(page.locator('#confirm-dialog-message')).toContainText('2');
   await page.locator('#confirm-dialog-yes').click();
-  expect(bulkDeletes).toEqual([[101, 102]]);
+  await expect.poll(() => bulkDeletes).toEqual([[101, 102]]);
+  await expect(page.locator('#staging-row-101')).toBeVisible();
 
-  // R-02: Select cell in row 101, then filter to row 102 -> Delete must NOT PATCH hidden row 101
-  await page.locator('#staging-row-101 [data-col="fc"]').click();
+  // R-01: Positive Delete clears visible cell via explicit null PATCH
+  await page.locator('#staging-row-102 [data-col="comment"]').click({ position: { x: 2, y: 2 } });
   await expect(page.locator('#status-selected-cells')).toContainText('1');
+  await page.keyboard.press('Delete');
+  await expect(page.locator('#comment-102')).toHaveValue('');
+  await expect(page.locator('#staging-row-102 [data-col="comment"]')).toHaveClass(/selected/);
+  expect(patches).toEqual([{ id: 102, body: { user_comment: null } }]);
+
+  // R-02: Select row 101 via readonly cell, then filter to row 102 -> Delete must NOT PATCH hidden row 101
+  await page.locator('#staging-row-101 [data-col="date"]').click();
+  await expect(page.locator('#status-selected-cells')).toContainText('6');
   await page.locator('#filter-toggle').click();
   await page.locator('#filter-csv-cat').selectOption(xssPayload);
   await expect(page.locator('#staging-row-101')).toHaveCount(0);
   await expect(page.locator('#status-selected-cells')).toContainText('0');
   await page.keyboard.press('Delete');
-  expect(patches).toEqual([]);
+  expect(patches).toEqual([{ id: 102, body: { user_comment: null } }]);
   // R-04: Filter chip renders XSS payload as literal text without injecting an <img> tag
   await expect(page.locator('#active-filters img')).toHaveCount(0);
   await expect(page.locator('#bulk-filtered-fc img')).toHaveCount(0);

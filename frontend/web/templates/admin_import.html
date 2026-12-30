@@ -1755,7 +1755,7 @@ async function checkAndSkipToEnrichment() {
 
 async function analyzeFile(fileId) {
     // Show loading notification immediately
-    showNotification('Анализ файла...', 'loading');
+    const loadingNotification = showNotification('Анализ файла...', 'loading');
 
     try {
         // Create AbortController for 30s timeout
@@ -1780,17 +1780,17 @@ async function analyzeFile(fileId) {
         csvSampleRows = data.sample_rows;
         csvDelimiter = data.delimiter;  // Save detected delimiter
 
-        // Remove loading notification
-        const loadingNotification = document.getElementById('notification-toast');
-        if (loadingNotification) {
+        // Remove loading notification only if it is still the active toast
+        if (loadingNotification?.isConnected) {
             loadingNotification.remove();
         }
 
-        // Show success message briefly
-        showNotification('Файл успешно проанализирован', 'success');
+        // Show success message briefly without removing newer toasts
+        const successNotification = showNotification('Файл успешно проанализирован', 'success');
         setTimeout(() => {
-            const successNotification = document.getElementById('notification-toast');
-            if (successNotification) successNotification.remove();
+            if (successNotification?.isConnected) {
+                successNotification.remove();
+            }
         }, 2000);
 
     } catch (error) {
@@ -2336,6 +2336,11 @@ function renderParseReport(result) {
 }
 
 async function parseWithMapping() {
+    if (!uploadedFileId) {
+        showNotification('Сначала загрузите файл', 'error');
+        return;
+    }
+
     if (!savedMappingId) {
         // Try to save mapping first
         await saveMapping();
