@@ -198,7 +198,11 @@ export function positionCategoryMenu(menu: HTMLElement): void {
     }
 }
 
-function renderPopoverOptions(popover: HTMLElement, session: ActiveComboboxSession): void {
+function renderPopoverOptions(
+    popover: HTMLElement,
+    session: ActiveComboboxSession,
+    scrollActiveIntoView = true
+): void {
     const listbox = popover.querySelector('.category-combobox-list') as HTMLElement | null;
     const searchInput = popover.querySelector(
         '.category-combobox-search'
@@ -270,7 +274,7 @@ function renderPopoverOptions(popover: HTMLElement, session: ActiveComboboxSessi
         listbox.appendChild(item);
     });
 
-    updateActiveHighlight(listbox, searchInput, session.activeIndex, true);
+    updateActiveHighlight(listbox, searchInput, session.activeIndex, scrollActiveIntoView);
 }
 
 function scrollOptionIntoListboxView(
@@ -516,7 +520,7 @@ function openSharedCategoryPopover(params: {
         searchInput.value = '';
     }
 
-    renderPopoverOptions(popover, activeSession);
+    renderPopoverOptions(popover, activeSession, false);
 
     popover.classList.remove('hidden');
     popover.style.display = 'flex';
@@ -536,9 +540,7 @@ function openSharedCategoryPopover(params: {
 
     const listbox = popover.querySelector('.category-combobox-list') as HTMLElement | null;
     if (listbox) {
-        if (activeSession.activeIndex <= 0) {
-            listbox.scrollTop = 0;
-        }
+        listbox.scrollTop = 0;
         updateActiveHighlight(listbox, searchInput, activeSession.activeIndex, true);
     }
 

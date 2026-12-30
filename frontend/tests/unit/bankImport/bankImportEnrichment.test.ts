@@ -731,13 +731,17 @@ describe('bankImportEnrichment (L2 Full-Width Workspace & C2 Shared Local Combob
             return match![1];
         };
 
+        const popoverRule = extractRuleBody('.category-combobox-popover');
         const headerRule = extractRuleBody('.category-combobox-header');
         const listRule = extractRuleBody('.category-combobox-list');
         const optionRule = extractRuleBody('.category-combobox-option');
 
+        expect(popoverRule).toMatch(/top:\s*auto\b/);
+        expect(popoverRule).toMatch(/inset:\s*auto\b/);
         expect(headerRule).toMatch(/flex-shrink:\s*0\b/);
         expect(listRule).toMatch(/display:\s*block\b/);
         expect(listRule).not.toMatch(/display:\s*flex\b/);
+        expect(listRule).toMatch(/position:\s*relative\b/);
         expect(listRule).toMatch(/overflow-y:\s*auto\b/);
         expect(optionRule).toMatch(/overflow:\s*hidden\b/);
         expect(optionRule).toMatch(/flex-shrink:\s*0\b/);
@@ -774,6 +778,15 @@ describe('bankImportEnrichment (L2 Full-Width Workspace & C2 Shared Local Combob
                 article_id: null,
                 financial_center_id: 10,
             },
+            {
+                id: 503,
+                bank_provider_id: 1,
+                fact_date: '2026-11-22',
+                amount_string: '-420',
+                description: 'Категория первого экрана',
+                article_id: 103, // index 2 ("Категория 03", fits in first 200px page)
+                financial_center_id: 10,
+            },
         ];
 
         server.use(
@@ -793,56 +806,94 @@ describe('bankImportEnrichment (L2 Full-Width Workspace & C2 Shared Local Combob
         const trigger502 = document.querySelector(
             '#article-502 .category-picker-trigger'
         ) as HTMLButtonElement;
+        const trigger503 = document.querySelector(
+            '#article-503 .category-picker-trigger'
+        ) as HTMLButtonElement;
 
-        // First open creates the shared popover element; stub layout geometry on listbox and options
-        trigger502.click();
-        const popover = document.getElementById('bank-import-category-popover')!;
-        const listbox = popover.querySelector('.category-combobox-list') as HTMLElement;
-        Object.defineProperty(listbox, 'clientHeight', { value: 200, configurable: true });
-        closeCategoryPopover(false);
+        const origOffsetHeight = Object.getOwnPropertyDescriptor(
+            HTMLElement.prototype,
+            'offsetHeight'
+        );
+        const origOffsetTop = Object.getOwnPropertyDescriptor(
+            HTMLElement.prototype,
+            'offsetTop'
+        );
+        Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+            configurable: true,
+            get(this: HTMLElement): number {
+                if (this.getAttribute('role') === 'option') return 32;
+                return origOffsetHeight?.get ? Number(origOffsetHeight.get.call(this)) : 0;
+            },
+        });
+        Object.defineProperty(HTMLElement.prototype, 'offsetTop', {
+            configurable: true,
+            get(this: HTMLElement): number {
+                if (this.getAttribute('role') === 'option' && this.parentElement) {
+                    const siblings = Array.from(
+                        this.parentElement.querySelectorAll('[role="option"]')
+                    );
+                    const idx = siblings.indexOf(this);
+                    return idx >= 0 ? idx * 34 : 0;
+                }
+                return origOffsetTop?.get ? Number(origOffsetTop.get.call(this)) : 0;
+            },
+        });
 
-        const stubOptionMetrics = (): void => {
-            const options = Array.from(
-                listbox.querySelectorAll('[role="option"]')
-            ) as HTMLElement[];
-            options.forEach((optEl, idx) => {
-                Object.defineProperty(optEl, 'offsetTop', {
-                    value: idx * 34,
-                    configurable: true,
-                });
-                Object.defineProperty(optEl, 'offsetHeight', {
-                    value: 32,
-                    configurable: true,
-                });
-            });
-        };
+        try {
+            // First open creates the shared popover element; stub listbox clientHeight
+            trigger502.click();
+            const popover = document.getElementById('bank-import-category-popover')!;
+            const listbox = popover.querySelector('.category-combobox-list') as HTMLElement;
+            Object.defineProperty(listbox, 'clientHeight', { value: 200, configurable: true });
+            closeCategoryPopover(false);
 
-        // Re-open empty row 502, stub option metrics, and ArrowUp wrap to last item (idx=19, top=646, bottom=678)
-        trigger502.click();
-        expect(listbox.querySelectorAll('[role="option"]')).toHaveLength(20);
-        stubOptionMetrics();
-        expect(listbox.scrollTop).toBe(0);
+            // Re-open empty row 502 and ArrowUp wrap to last item (idx=19, top=646, bottom=678)
+            trigger502.click();
+            expect(listbox.querySelectorAll('[role="option"]')).toHaveLength(20);
+            expect(listbox.scrollTop).toBe(0);
 
-        const searchInput = popover.querySelector('.category-combobox-search') as HTMLInputElement;
-        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
-        expect(listbox.scrollTop).toBe(678 - 200);
+            const searchInput = popover.querySelector(
+                '.category-combobox-search'
+            ) as HTMLInputElement;
+            searchInput.dispatchEvent(
+                new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })
+            );
+            expect(listbox.scrollTop).toBe(678 - 200);
 
-        // Typing a filter query resets scrollTop to 0
-        searchInput.value = 'Категория 1';
-        searchInput.dispatchEvent(new Event('input', { bubbles: true }));
-        expect(listbox.scrollTop).toBe(0);
+            // Typing a filter query resets scrollTop to 0
+            searchInput.value = 'Категория 1';
+            searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+            expect(listbox.scrollTop).toBe(0);
 
-        // Simulate scrolled state, then switch directly to empty row 502 -> scrollTop resets cleanly to 0
-        closeCategoryPopover(false);
-        listbox.scrollTop = 320;
-        trigger502.click();
-        expect(listbox.scrollTop).toBe(0);
+            // Opening deep pre-selected row 501 (activeIndex=17, optTop=578, optBottom=610) scrolls immediately on open
+            trigger501.click();
+            expect(listbox.scrollTop).toBe(610 - 200);
 
-        // Switch to row 501 (pre-selected article_id=118, activeIndex=17) -> active option is highlighted
-        trigger501.click();
-        stubOptionMetrics();
-        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
-        // Index 18 -> optTop=612, optBottom=644 -> scrollTop = 644 - 200 = 444
-        expect(listbox.scrollTop).toBe(444);
+            searchInput.dispatchEvent(
+                new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })
+            );
+            // Index 18 -> optTop=612, optBottom=644 -> scrollTop = 644 - 200 = 444
+            expect(listbox.scrollTop).toBe(444);
+
+            // Switching from deep-scrolled row 501 to first-page pre-selected row 503 (activeIndex=2, optBottom=100 <= 200) resets scrollTop to 0 (RVW-01)
+            trigger503.click();
+            expect(listbox.scrollTop).toBe(0);
+
+            // Simulate manual scroll offset on row 503, then switch to empty row 502 -> resets cleanly to 0
+            listbox.scrollTop = 90;
+            trigger502.click();
+            expect(listbox.scrollTop).toBe(0);
+        } finally {
+            if (origOffsetHeight) {
+                Object.defineProperty(HTMLElement.prototype, 'offsetHeight', origOffsetHeight);
+            } else {
+                delete (HTMLElement.prototype as unknown as { offsetHeight?: number }).offsetHeight;
+            }
+            if (origOffsetTop) {
+                Object.defineProperty(HTMLElement.prototype, 'offsetTop', origOffsetTop);
+            } else {
+                delete (HTMLElement.prototype as unknown as { offsetTop?: number }).offsetTop;
+            }
+        }
     });
 });
