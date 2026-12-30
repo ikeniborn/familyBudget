@@ -23,6 +23,12 @@ from backend.app.schemas.import_multibank_schema import (
     StagingUpdateRequest,
 )
 from backend.app.services.bank_import_confirmation import confirm_staging, preview_staging
+from backend.app.services.staging_mutations import (
+    StagingMutationError,
+    apply_bulk_staging_update,
+    apply_staging_patch,
+    validate_bulk_update_request,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -87,19 +93,10 @@ async def update_staging_record(
     if not record:
         raise HTTPException(404, "Staging record not found")
 
-    # Update fields (only non-None values)
-    if update_data.article_id is not None:
-        record.article_id = update_data.article_id
-    if update_data.financial_center_id is not None:
-        record.financial_center_id = update_data.financial_center_id
-    if update_data.cost_center_id is not None:
-        record.cost_center_id = update_data.cost_center_id
-    if update_data.budget_description is not None:
-        record.budget_description = update_data.budget_description
-    if update_data.user_comment is not None:
-        record.user_comment = update_data.user_comment
-    if update_data.record_type is not None:
-        record.record_type = update_data.record_type
+    try:
+        apply_staging_patch(record, update_data)
+    except StagingMutationError as err:
+        raise HTTPException(err.status_code, err.detail) from err
 
     session.add(record)
     await session.commit()
@@ -273,8 +270,10 @@ async def bulk_update_staging(
         "Bulk updating %s staging records for admin user %s", len(request.staging_ids), current_admin.id
     )
 
-    if not request.staging_ids:
-        raise HTTPException(400, "staging_ids cannot be empty")
+    try:
+        validate_bulk_update_request(request)
+    except StagingMutationError as err:
+        raise HTTPException(err.status_code, err.detail) from err
 
     # Get all staging records
     statement = select(ImportStaging).where(
@@ -284,25 +283,17 @@ async def bulk_update_staging(
     result = await session.execute(statement)
     records = result.scalars().all()
 
-    if not records:
-        raise HTTPException(404, "No staging records found")
+    try:
+        updated_count = apply_bulk_staging_update(records, request)
+    except StagingMutationError as err:
+        raise HTTPException(err.status_code, err.detail) from err
 
-    # Update fields (only non-None values)
     for record in records:
-        if request.article_id is not None:
-            record.article_id = request.article_id
-        if request.financial_center_id is not None:
-            record.financial_center_id = request.financial_center_id
-        if request.cost_center_id is not None:
-            record.cost_center_id = request.cost_center_id
-        if request.record_type is not None:
-            record.record_type = request.record_type
-
         session.add(record)
 
     await session.commit()
 
-    return {"message": f"Updated {len(records)} staging records"}
+    return {"message": f"Updated {updated_count} staging records", "updated_count": updated_count}
 
 
 @router.post("/import", response_model=ImportExecuteResponse)

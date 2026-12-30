@@ -1,0 +1,472 @@
+/* Bank Import Wizard & Enrichment Workspace Styles (L2 + C2) */
+
+/* ==========================================================================
+   L2 FULL-WIDTH ENRICHMENT WORKSPACE: TOOLBAR, FILTERS, BULK PANEL & ACTION BAR
+   ========================================================================== */
+
+.enrichment-toolbar {
+    position: sticky;
+    top: calc(4.25rem + env(safe-area-inset-top, 0px));
+    z-index: 20;
+    background: oklch(var(--b1));
+    border: 1px solid oklch(var(--b3));
+    border-radius: 0.5rem;
+    padding: 0.5rem 0.75rem;
+    margin-bottom: 0.75rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04);
+}
+
+.active-filters-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem;
+}
+.active-filters-bar.hidden {
+    display: none !important;
+}
+
+.enrichment-filters-panel {
+    background: oklch(var(--b2) / 0.55);
+    border: 1px solid oklch(var(--b3));
+    border-radius: 0.5rem;
+    padding: 0.75rem;
+    margin-bottom: 0.75rem;
+}
+.enrichment-filters-panel.hidden {
+    display: none !important;
+}
+
+/* Filter chips */
+.filter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.1875rem 0.625rem;
+    background: oklch(var(--p) / 0.1);
+    border: 1px solid oklch(var(--p) / 0.3);
+    border-radius: 1.25rem;
+    font-size: 0.75rem;
+    margin: 0.125rem;
+}
+.filter-chip button {
+    background: none;
+    border: none;
+    cursor: pointer;
+    padding: 0;
+    line-height: 1;
+    opacity: 0.7;
+}
+.filter-chip button:hover {
+    opacity: 1;
+}
+
+/* On-demand bulk panel */
+.bulk-panel-filtered {
+    background: linear-gradient(135deg, oklch(var(--p)) 0%, oklch(var(--pf)) 100%);
+    color: oklch(var(--pc));
+    padding: 0.75rem 1rem;
+    border-radius: 0.625rem;
+    margin-bottom: 0.75rem;
+}
+.bulk-panel-filtered.hidden {
+    display: none !important;
+}
+.bulk-panel-filtered select,
+.bulk-panel-filtered .category-picker-trigger {
+    background-color: oklch(var(--b1));
+    color: oklch(var(--bc));
+}
+
+/* Filter counter badge */
+.filter-count-badge {
+    background: oklch(var(--b1));
+    color: oklch(var(--p));
+    padding: 0.125rem 0.5rem;
+    border-radius: 9999px;
+    font-size: 0.75rem;
+    font-weight: 700;
+}
+.filter-count-badge.hidden {
+    display: none !important;
+}
+
+/* Bounded scrollable table container so sticky thead stays pinned across 768px/1024px/1280px */
+.staging-table-scroll {
+    overflow: auto;
+    min-height: 12rem;
+    max-height: calc(100vh - 18.5rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    max-height: calc(100dvh - 18.5rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    border: 1px solid oklch(var(--b3));
+    border-radius: 0.5rem;
+    background: oklch(var(--b1));
+}
+
+@media (min-width: 1024px) {
+    .staging-table-scroll {
+        max-height: calc(100vh - 14.5rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+        max-height: calc(100dvh - 14.5rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    }
+}
+
+/* Sticky bottom action bar: sits above mobile/tablet .fab-container (<1024px)
+   and reserves right clearance for the 56px desktop FAB (>=1024px) */
+.enrichment-action-bar {
+    position: sticky;
+    bottom: calc(4.25rem + env(safe-area-inset-bottom, 0px));
+    z-index: 20;
+    margin-top: 0.75rem;
+    padding: 0.5rem 0.75rem;
+    background: oklch(var(--b1));
+    border: 1px solid oklch(var(--b3));
+    border-radius: 0.5rem;
+    box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.06);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+}
+
+@media (min-width: 1024px) {
+    .enrichment-action-bar {
+        bottom: 0.5rem;
+        padding-right: 5.5rem;
+    }
+}
+
+/* Upward disclosure menu inside sticky bottom bar */
+.enrichment-more-actions {
+    position: relative;
+}
+.enrichment-more-actions summary {
+    list-style: none;
+    cursor: pointer;
+}
+.enrichment-more-actions summary::-webkit-details-marker {
+    display: none;
+}
+.enrichment-more-menu {
+    position: absolute;
+    bottom: calc(100% + 0.5rem);
+    right: 0;
+    min-width: 13rem;
+    background: oklch(var(--b1));
+    border: 1px solid oklch(var(--b3));
+    border-radius: 0.5rem;
+    box-shadow: 0 -6px 18px rgba(0, 0, 0, 0.16);
+    padding: 0.375rem;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+/* ==========================================================================
+   C2 SHARED LOCAL COMBOBOX CATEGORY PICKER
+   ========================================================================== */
+
+.article-cell-picker {
+    min-width: 0;
+    width: 100%;
+}
+
+.article-cell-picker > button.category-picker-trigger,
+button.category-picker-trigger {
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden !important;
+    white-space: nowrap !important;
+    text-overflow: ellipsis !important;
+}
+
+/* Reset UA [popover] inset/margin so fixed coordinates work identically in native Popover API and Safari 14+ fallback */
+.category-combobox-popover {
+    inset: auto;
+    margin: 0;
+    position: fixed;
+    z-index: var(--z-autocomplete, 9999);
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+    padding: 0.5rem;
+    background: oklch(var(--b1));
+    color: oklch(var(--bc));
+    border: 1px solid oklch(var(--b3));
+    border-radius: 0.5rem;
+    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.18);
+    max-width: calc(100vw - 1rem);
+    box-sizing: border-box;
+}
+.category-combobox-popover.hidden {
+    display: none !important;
+}
+
+.category-combobox-header {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+.category-combobox-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.125rem;
+    overflow-y: auto;
+    max-height: 260px;
+}
+
+.category-combobox-option {
+    display: block;
+    width: 100%;
+    text-align: left;
+    padding: 0.375rem 0.5rem;
+    border-radius: 0.375rem;
+    border: none;
+    background: transparent;
+    color: oklch(var(--bc));
+    font-size: 0.8125rem;
+    line-height: 1.25rem;
+    cursor: pointer;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.category-combobox-option:hover,
+.category-combobox-option.is-active {
+    background: oklch(var(--p) / 0.14);
+}
+.category-combobox-option.is-selected {
+    font-weight: 600;
+    background: oklch(var(--p) / 0.22);
+}
+.category-option-parent {
+    color: oklch(var(--bc) / 0.6);
+    font-size: 0.75rem;
+}
+.category-option-leaf {
+    color: oklch(var(--bc));
+}
+
+/* Empty field highlight */
+.empty-field {
+    background: oklch(var(--wa) / 0.15) !important;
+}
+
+/* Row highlight animation */
+.highlight-row {
+    animation: highlightPulse 0.5s ease-out;
+}
+@keyframes highlightPulse {
+    0% { background: oklch(var(--wa) / 0.3); }
+    100% { background: transparent; }
+}
+
+/* ==========================================================================
+   SPREADSHEET-LIKE TABLE STYLES (COMPACT 2REM ROWS & STICKY THEAD)
+   ========================================================================== */
+
+.staging-table {
+    table-layout: fixed;
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+}
+
+.staging-table td {
+    padding-top: 0.25rem;
+    padding-bottom: 0.25rem;
+    vertical-align: middle;
+}
+
+.staging-table tbody tr {
+    scroll-margin-top: 2.75rem;
+    scroll-margin-bottom: 9.5rem;
+}
+
+@media (min-width: 1024px) {
+    .staging-table tbody tr {
+        scroll-margin-bottom: 5.5rem;
+    }
+}
+
+.staging-table .select-sm,
+.staging-table .input-sm,
+.staging-table .category-picker-trigger,
+.bulk-panel-filtered .select-sm,
+.bulk-panel-filtered .category-picker-trigger,
+.enrichment-filters-panel .select-sm,
+.enrichment-filters-panel .input-sm {
+    height: 2rem;
+    min-height: 2rem;
+    line-height: 1.25rem;
+    padding-top: 0.25rem;
+    padding-bottom: 0.25rem;
+}
+
+/* Sticky table header + column resizing */
+.staging-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    background: oklch(var(--b2));
+    border-bottom: 1px solid oklch(var(--b3));
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.resize-handle {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 5px;
+    height: 100%;
+    cursor: col-resize;
+    background: transparent;
+    z-index: 10;
+}
+.resize-handle:hover,
+.resize-handle.resizing {
+    background: oklch(var(--p) / 0.5);
+}
+body.resizing-columns {
+    cursor: col-resize !important;
+    user-select: none;
+}
+body.resizing-columns * {
+    cursor: col-resize !important;
+}
+
+/* Cell selection */
+.cell {
+    cursor: cell;
+    border: 1px solid transparent;
+    transition: background 0.1s, border-color 0.1s;
+}
+.cell:hover {
+    background: oklch(var(--b2) / 0.5);
+}
+.cell.selected {
+    background: oklch(var(--p) / 0.2) !important;
+    border-color: oklch(var(--p));
+}
+.cell.selected-range {
+    background: oklch(var(--p) / 0.1) !important;
+    border-color: oklch(var(--p) / 0.5);
+}
+
+/* Row selection */
+.row-selected {
+    background: oklch(var(--wa) / 0.15) !important;
+}
+.row-selected .cell {
+    background: transparent !important;
+}
+
+/* Column selection header highlight */
+.col-header.col-selected,
+.staging-table thead th.col-selected {
+    background: oklch(var(--p) / 0.2);
+}
+
+/* Column header clickable */
+.staging-table th[data-col] {
+    cursor: pointer;
+}
+.staging-table th[data-col]:hover {
+    background: oklch(var(--b3));
+}
+
+/* Sticky checkbox column - always visible during horizontal & vertical scroll */
+.staging-table th[data-col="checkbox"],
+.staging-table td[data-col="checkbox"] {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    background: oklch(var(--b1));
+}
+.staging-table thead th[data-col="checkbox"] {
+    top: 0;
+    left: 0;
+    z-index: 6;
+    background: oklch(var(--b2));
+}
+.staging-table tbody tr:nth-child(even) td[data-col="checkbox"] {
+    background: oklch(var(--b2));
+}
+
+/* Context menu */
+.spreadsheet-context-menu {
+    position: fixed;
+    background: oklch(var(--b1));
+    border: 1px solid oklch(var(--b3));
+    border-radius: 0.5rem;
+    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.15);
+    z-index: 1000;
+    min-width: 220px;
+    padding: 0.25rem 0;
+}
+.context-menu-item {
+    padding: 0.5rem 1rem;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    font-size: 0.875rem;
+    color: oklch(var(--bc));
+}
+.context-menu-item:hover {
+    background: oklch(var(--b2));
+}
+.context-menu-item svg {
+    width: 1rem;
+    height: 1rem;
+    flex-shrink: 0;
+}
+.context-menu-item kbd {
+    margin-left: auto;
+    font-size: 0.6875rem;
+    color: oklch(var(--bc) / 0.5);
+    background: oklch(var(--b2));
+    padding: 0.125rem 0.375rem;
+    border-radius: 0.25rem;
+}
+.context-menu-divider {
+    height: 1px;
+    background: oklch(var(--b3));
+    margin: 0.25rem 0;
+}
+
+/* Compact inline spreadsheet status bar inside sticky bottom action bar */
+.spreadsheet-status-bar {
+    background: oklch(var(--b2) / 0.7);
+    border: 1px solid oklch(var(--b3));
+    padding: 0.25rem 0.625rem;
+    font-size: 0.75rem;
+    display: flex;
+    gap: 0.875rem;
+    flex-wrap: wrap;
+    align-items: center;
+    border-radius: 0.375rem;
+}
+.status-item {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+}
+.status-item .label {
+    color: oklch(var(--bc) / 0.7);
+}
+.status-item .value {
+    font-weight: 600;
+}
+.status-last-action {
+    color: oklch(var(--su));
+    font-style: italic;
+}
