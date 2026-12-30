@@ -1292,6 +1292,13 @@ export function updateBulkPanel(): void {
     }
 }
 
+function createSelectOption(text: string, value: string): HTMLOptionElement {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = text;
+    return opt;
+}
+
 export function populateCsvCategoryFilter(): void {
     const categories = [
         ...new Set(
@@ -1306,8 +1313,8 @@ export function populateCsvCategoryFilter(): void {
 
     const previous = select.value;
     select.replaceChildren(
-        new Option('Все категории', ''),
-        ...categories.map((c) => new Option(c, c))
+        createSelectOption('Все категории', ''),
+        ...categories.map((c) => createSelectOption(c, c))
     );
     if (categories.includes(previous)) {
         select.value = previous;
@@ -1321,15 +1328,15 @@ export function populateBulkFilteredSelects(): void {
 
     if (fcSelect) {
         fcSelect.replaceChildren(
-            new Option('Счёт', ''),
-            ...state.financialCenters.map((fc) => new Option(fc.name, String(fc.id)))
+            createSelectOption('Счёт', ''),
+            ...state.financialCenters.map((fc) => createSelectOption(fc.name, String(fc.id)))
         );
     }
 
     if (ccSelect) {
         ccSelect.replaceChildren(
-            new Option('МЗ', ''),
-            ...state.costCenters.map((cc) => new Option(cc.name, String(cc.id)))
+            createSelectOption('МЗ', ''),
+            ...state.costCenters.map((cc) => createSelectOption(cc.name, String(cc.id)))
         );
     }
 }
