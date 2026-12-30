@@ -34,6 +34,8 @@ declare global {
 
 const STATUS_URL = '/api/v1/ai/status';
 const CATEGORIZE_URL = '/api/v1/ai/categorize-import';
+const PENDING_STATUS_TEXT = 'Подбираю категории…';
+const SESSION_EPOCH_STRIDE = 1000000;
 
 /** Backend error envelope is {"detail": {"message": ...}} (APIException)
  *  or {"detail": "..."} (plain FastAPI); extract a human-readable string. */
@@ -87,6 +89,26 @@ function readRowMutationSeq(stagingId: number): number {
     return 0;
 }
 
+function readSessionEpoch(anchorStagingId: number): number {
+    return Math.floor(readRowMutationSeq(anchorStagingId) / SESSION_EPOCH_STRIDE);
+}
+
+function clearPendingStatusIfStale(): void {
+    const status = document.getElementById('ai-categorize-status');
+    if (status && status.textContent === PENDING_STATUS_TEXT) {
+        status.textContent = '';
+        status.className = 'text-xs text-base-content/70';
+    }
+}
+
+function isStep4EnrichmentHidden(): boolean {
+    const step4 = document.getElementById('step-4-enrichment');
+    return (
+        step4 !== null &&
+        (step4.style.display === 'none' || step4.classList.contains('hidden'))
+    );
+}
+
 function isRowStillEligible(stagingId: number, baselineSeq: Map<number, number>): boolean {
     if (!baselineSeq.has(stagingId)) {
         return false;
@@ -108,25 +130,41 @@ export async function categorize(button: HTMLButtonElement): Promise<void> {
         return;
     }
 
+    const anchorStagingId = stagingIds[0];
+    const initialEpoch = readSessionEpoch(anchorStagingId);
+    const isSessionStale = (): boolean => readSessionEpoch(anchorStagingId) !== initialEpoch;
+
     const baselineSeq = new Map<number, number>();
     for (const id of stagingIds) {
         baselineSeq.set(id, readRowMutationSeq(id));
     }
 
     button.disabled = true;
-    setStatus('Подбираю категории…');
+    setStatus(PENDING_STATUS_TEXT);
     try {
         const response = await fetch(CATEGORIZE_URL, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ staging_ids: stagingIds }),
         });
+        if (isSessionStale()) {
+            clearPendingStatusIfStale();
+            return;
+        }
         if (!response.ok) {
             const body: unknown = await response.json().catch(() => ({}));
+            if (isSessionStale()) {
+                clearPendingStatusIfStale();
+                return;
+            }
             setStatus(extractErrorMessage(body, response.status), true);
             return;
         }
         const data = (await response.json()) as CategorizeResponse;
+        if (isSessionStale()) {
+            clearPendingStatusIfStale();
+            return;
+        }
         if (data.processed === 0) {
             setStatus('Нет строк без категории');
             return;
@@ -138,11 +176,20 @@ export async function categorize(button: HTMLButtonElement): Promise<void> {
         let skippedManual = 0;
 
         for (const suggestion of high) {
+            if (isSessionStale()) {
+                clearPendingStatusIfStale();
+                return;
+            }
             if (!isRowStillEligible(suggestion.staging_id, baselineSeq)) {
                 skippedManual += 1;
                 continue;
             }
-            if (await applySuggestion(suggestion)) {
+            const ok = await applySuggestion(suggestion);
+            if (isSessionStale()) {
+                clearPendingStatusIfStale();
+                return;
+            }
+            if (ok) {
                 applied += 1;
             }
         }
@@ -166,9 +213,15 @@ export async function categorize(button: HTMLButtonElement): Promise<void> {
         }
         setStatus(parts.join(' · '));
 
-        if (applied > 0) await window.loadStagingTable();
+        if (applied > 0 && !isSessionStale() && !isStep4EnrichmentHidden()) {
+            await window.loadStagingTable();
+        }
     } catch {
-        setStatus('Сеть недоступна — попробуйте позже', true);
+        if (isSessionStale()) {
+            clearPendingStatusIfStale();
+        } else {
+            setStatus('Сеть недоступна — попробуйте позже', true);
+        }
     } finally {
         button.disabled = false;
     }

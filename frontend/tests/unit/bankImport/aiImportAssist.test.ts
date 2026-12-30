@@ -191,4 +191,141 @@ describe('aiImportAssist (status lifecycle & R-07 concurrent manual edit guard)'
             'В текущем отборе нет строк для подбора категории'
         );
     });
+
+    it('aborts silently without stale status or table reload when workflow session epoch changes mid-flight (RVW-05)', async () => {
+        const rows: StagingRecord[] = [
+            {
+                id: 201,
+                bank_provider_id: 1,
+                fact_date: '2026-11-22',
+                amount_string: '-450',
+                description: 'Магнит',
+                article_id: null,
+                financial_center_id: 10,
+            },
+            {
+                id: 202,
+                bank_provider_id: 1,
+                fact_date: '2026-11-22',
+                amount_string: '-300',
+                description: 'Яндекс Такси',
+                article_id: null,
+                financial_center_id: 10,
+            },
+        ];
+
+        const state = getState();
+        state.selectedBankId = 1;
+        state.stagingRecords = rows;
+        state.filteredRecords = [...rows];
+
+        const patchedIds: number[] = [];
+        let stagingReloadCount = 0;
+
+        server.use(
+            http.post('*/api/v1/ai/categorize-import', () =>
+                HttpResponse.json({
+                    processed: 2,
+                    unmatched: 0,
+                    suggestions: [
+                        {
+                            staging_id: 201,
+                            article_id: 30,
+                            article_path: 'Питание › Продукты',
+                            confidence: 'high',
+                        },
+                        {
+                            staging_id: 202,
+                            article_id: 31,
+                            article_path: 'Транспорт › Такси',
+                            confidence: 'high',
+                        },
+                    ],
+                })
+            ),
+            http.patch('*/api/v1/staging/:id', ({ params }) => {
+                const id = Number(params.id);
+                patchedIds.push(id);
+                if (id === 201) {
+                    // User switches bank / resets workflow while first AI PATCH is in flight
+                    resetWorkflowState(true);
+                }
+                return HttpResponse.json({ message: 'Updated' });
+            }),
+            http.get('*/api/v1/staging', () => {
+                stagingReloadCount += 1;
+                return HttpResponse.json([]);
+            })
+        );
+
+        const btn = document.getElementById('ai-categorize-btn') as HTMLButtonElement;
+        btn.disabled = false;
+
+        await categorize(btn);
+
+        expect(patchedIds).toEqual([201]);
+        expect(stagingReloadCount).toBe(0);
+        expect(document.getElementById('ai-categorize-status')!.textContent).toBe('');
+        expect(btn.disabled).toBe(false);
+    });
+
+    it('skips loadStagingTable step-hijack when #step-4-enrichment is hidden during AI categorization (RVW-05)', async () => {
+        const rows: StagingRecord[] = [
+            {
+                id: 301,
+                bank_provider_id: 1,
+                fact_date: '2026-11-22',
+                amount_string: '-450',
+                description: 'Лента',
+                article_id: null,
+                financial_center_id: 10,
+            },
+        ];
+
+        const state = getState();
+        state.selectedBankId = 1;
+        state.stagingRecords = rows;
+        state.filteredRecords = [...rows];
+
+        let stagingReloadCount = 0;
+        const step4 = document.getElementById('step-4-enrichment') as HTMLElement;
+
+        server.use(
+            http.post('*/api/v1/ai/categorize-import', () =>
+                HttpResponse.json({
+                    processed: 1,
+                    unmatched: 0,
+                    suggestions: [
+                        {
+                            staging_id: 301,
+                            article_id: 30,
+                            article_path: 'Питание › Продукты',
+                            confidence: 'high',
+                        },
+                    ],
+                })
+            ),
+            http.patch('*/api/v1/staging/:id', () => {
+                // User navigated to Step 3 column mapping while AI PATCH was running
+                step4.style.display = 'none';
+                return HttpResponse.json({ message: 'Updated' });
+            }),
+            http.get('*/api/v1/staging', () => {
+                stagingReloadCount += 1;
+                return HttpResponse.json(rows);
+            })
+        );
+
+        const btn = document.getElementById('ai-categorize-btn') as HTMLButtonElement;
+        btn.disabled = false;
+
+        await categorize(btn);
+
+        expect(stagingReloadCount).toBe(0);
+        expect(step4.style.display).toBe('none');
+        expect(document.getElementById('ai-categorize-status')!.textContent).toContain(
+            'применено: 1'
+        );
+        expect(btn.disabled).toBe(false);
+    });
 });

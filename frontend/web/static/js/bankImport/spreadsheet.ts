@@ -3,7 +3,13 @@
  * Bank Import Wizard & Enrichment Workspace — Spreadsheet Selection, Resize & Clipboard Module
  */
 
-import { hasActiveFilters, isReadyForImport, renderStagingTable } from './enrichmentTable';
+import {
+    getSelectedIds,
+    hasActiveFilters,
+    isReadyForImport,
+    renderStagingTable,
+    restoreSelectedIds,
+} from './enrichmentTable';
 import {
     COLUMN_WIDTHS_KEY,
     EDITABLE_COLUMNS,
@@ -803,7 +809,9 @@ export async function applySpreadsheetUpdates(updates: SpreadsheetCellUpdate[]):
         }
     }
 
+    const preservedSelectedIds = getSelectedIds();
     renderStagingTable();
+    restoreSelectedIds(preservedSelectedIds);
     setTimeout(() => {
         restoreSpreadsheetSelection(selectionCoords);
         initCellSelection();

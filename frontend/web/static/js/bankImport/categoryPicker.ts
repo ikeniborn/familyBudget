@@ -325,7 +325,7 @@ function handlePopoverKeyDown(event: KeyboardEvent): void {
     }
 
     if (event.key === 'Tab') {
-        closeCategoryPopover(false);
+        closeCategoryPopover(true);
         return;
     }
 

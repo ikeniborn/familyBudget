@@ -993,6 +993,22 @@ export function getSelectedIds(): number[] {
         .map((record) => record.id);
 }
 
+export function restoreSelectedIds(selectedIds: readonly number[]): void {
+    if (selectedIds.length === 0) return;
+    const state = getState();
+    for (const id of selectedIds) {
+        const record = state.stagingRecords.find((r) => r.id === id);
+        if (!record || record.already_imported || record.amount_error) {
+            continue;
+        }
+        const checkbox = document.getElementById(`select-${id}`) as HTMLInputElement | null;
+        if (!checkbox) continue;
+        checkbox.disabled = false;
+        checkbox.checked = true;
+    }
+    updateStats();
+}
+
 export function isReadyForImport(record: StagingRecord): boolean {
     const checkbox = document.getElementById(`select-${record.id}`) as HTMLInputElement | null;
     return Boolean(
@@ -1532,7 +1548,9 @@ export async function applyBulkToFiltered(): Promise<void> {
     }
 
     setTimeout(() => {
+        const preservedSelectedIds = getSelectedIds();
         renderStagingTable();
+        restoreSelectedIds(preservedSelectedIds);
         updateStats();
 
         ids.forEach((id) => {

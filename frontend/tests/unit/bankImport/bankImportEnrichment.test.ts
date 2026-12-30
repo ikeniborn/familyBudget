@@ -19,6 +19,7 @@ import { server } from '../../setup/msw';
 import {
     applyBulkToFiltered,
     applyFilters,
+    applySpreadsheetUpdates,
     buildCategoryOptions,
     clearAllFilters,
     closeCategoryPopover,
@@ -321,6 +322,7 @@ describe('bankImportEnrichment (L2 Full-Width Workspace & C2 Shared Local Combob
         trigger101.click();
         searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
         expect(popover.classList.contains('hidden')).toBe(true);
+        expect(document.activeElement).toBe(trigger101);
         expect(patches).toHaveLength(1);
 
         // Re-open populated row 101 -> explicit clear button is visible and sends PATCH { article_id: null }
@@ -573,6 +575,11 @@ describe('bankImportEnrichment (L2 Full-Width Workspace & C2 Shared Local Combob
         await applyBulkToFiltered();
         await new Promise((resolve) => setTimeout(resolve, 25));
         expect(bulkPayloads).toEqual([{ staging_ids: [301], article_id: 3 }]);
+        expect((document.getElementById('select-301') as HTMLInputElement).checked).toBe(true);
+        expect(document.getElementById('bulk-selected-count')!.textContent).toBe('1');
+        expect((document.getElementById('execute-import-btn') as HTMLButtonElement).disabled).toBe(
+            false
+        );
 
         // Uncheck all via workspaceSelectAll -> `selected` scope warns without calling API
         workspaceSelectAll.checked = true;
@@ -612,5 +619,98 @@ describe('bankImportEnrichment (L2 Full-Width Workspace & C2 Shared Local Combob
         expect(
             document.getElementById('active-filters-bar')!.classList.contains('hidden')
         ).toBe(true);
+    });
+
+    it('preserves checked rows and acknowledged duplicates across applyBulkToFiltered and applySpreadsheetUpdates while applyFilters resets selection (RVW-04)', async () => {
+        const bulkPayloads: Array<Record<string, unknown>> = [];
+        const patchedRows: Array<{ id: number; body: Record<string, unknown> }> = [];
+        const records: StagingRecord[] = [
+            {
+                id: 401,
+                bank_provider_id: 1,
+                fact_date: '2026-11-21',
+                amount_string: '-500',
+                description: 'Обычная покупка',
+                article_id: null,
+                financial_center_id: null,
+            },
+            {
+                id: 402,
+                bank_provider_id: 1,
+                fact_date: '2026-11-21',
+                amount_string: '-500',
+                description: 'Подтверждённый дубль',
+                article_id: null,
+                financial_center_id: null,
+                matches: [{ id: 99, fact_date: '2026-11-21', amount: '500' }],
+            },
+        ];
+
+        server.use(
+            http.get('*/api/v1/staging', () => HttpResponse.json(records)),
+            http.post('*/api/v1/staging/bulk-update', async ({ request }) => {
+                const payload = (await request.json()) as Record<string, unknown>;
+                bulkPayloads.push(payload);
+                return HttpResponse.json({
+                    updated_count: (payload.staging_ids as number[]).length,
+                });
+            }),
+            http.patch('*/api/v1/staging/:id', async ({ params, request }) => {
+                const id = Number(params.id);
+                const body = (await request.json()) as Record<string, unknown>;
+                patchedRows.push({ id, body });
+                return HttpResponse.json({ message: 'Updated' });
+            })
+        );
+
+        await initBankImportPage();
+        getState().selectedBankId = 1;
+        await loadStagingTable();
+
+        const check401 = document.getElementById('select-401') as HTMLInputElement;
+        check401.checked = true;
+        check401.onchange?.(new Event('change'));
+
+        const ackBtn = document.querySelector(
+            '#staging-row-402 [data-col="status"] button'
+        ) as HTMLButtonElement;
+        ackBtn.click();
+
+        expect((document.getElementById('select-402') as HTMLInputElement).disabled).toBe(false);
+        expect((document.getElementById('select-402') as HTMLInputElement).checked).toBe(true);
+        expect(document.getElementById('import-selection-count')!.textContent).toBe('2');
+
+        const scopeSelect = document.getElementById('bulk-apply-scope') as HTMLSelectElement;
+        scopeSelect.value = 'selected';
+        updateBulkPanel();
+        (document.getElementById('bulk-filtered-fc') as HTMLSelectElement).value = '10';
+
+        await applyBulkToFiltered();
+        await new Promise((resolve) => setTimeout(resolve, 25));
+
+        expect(bulkPayloads).toEqual([{ staging_ids: [401, 402], financial_center_id: 10 }]);
+        expect((document.getElementById('select-401') as HTMLInputElement).checked).toBe(true);
+        expect((document.getElementById('select-402') as HTMLInputElement).disabled).toBe(false);
+        expect((document.getElementById('select-402') as HTMLInputElement).checked).toBe(true);
+        expect(document.getElementById('bulk-selected-count')!.textContent).toBe('2');
+        expect((document.getElementById('execute-import-btn') as HTMLButtonElement).disabled).toBe(
+            false
+        );
+
+        await applySpreadsheetUpdates([{ recordId: 401, col: 'article', value: 3 }]);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+
+        expect(patchedRows).toEqual([{ id: 401, body: { article_id: 3 } }]);
+        expect((document.getElementById('select-401') as HTMLInputElement).checked).toBe(true);
+        expect((document.getElementById('select-402') as HTMLInputElement).disabled).toBe(false);
+        expect((document.getElementById('select-402') as HTMLInputElement).checked).toBe(true);
+        expect(document.getElementById('import-selection-count')!.textContent).toBe('2');
+
+        // applyFilters() must still clear checked state and re-disable unacknowledged duplicates
+        applyFilters();
+        expect((document.getElementById('select-401') as HTMLInputElement).checked).toBe(false);
+        expect((document.getElementById('select-402') as HTMLInputElement).checked).toBe(false);
+        expect((document.getElementById('select-402') as HTMLInputElement).disabled).toBe(true);
+        expect(document.getElementById('import-selection-count')!.textContent).toBe('0');
     });
 });
