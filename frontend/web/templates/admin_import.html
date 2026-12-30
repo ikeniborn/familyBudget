@@ -305,190 +305,178 @@
                 </div>
             </div>
 
-            <!-- Main content: Sidebar + Table -->
-            <div class="flex gap-4">
-                <!-- Filter Sidebar -->
-                <aside class="filter-sidebar collapsed rounded-lg" id="filter-sidebar" aria-label="Действия и фильтры импорта">
-                    <label class="flex items-center gap-2 cursor-pointer">
-                        <input type="checkbox" id="sidebar-select-all" class="checkbox checkbox-sm" onchange="toggleSelectAll(this)">
-                        Выбрать все видимые
-                    </label>
-                    <button type="button" id="execute-import-btn" class="btn btn-success btn-sm w-full" onclick="executeImport()" disabled>
-                        <span>Импортировать (<span id="import-selection-count">0</span>)</span>
-                    </button>
-                    <button type="button" id="filter-toggle" class="filter-sidebar-header font-semibold" onclick="toggleFilterSidebar()" aria-controls="enrichment-filters" aria-expanded="false">
-                        Фильтры <span class="filter-toggle-icon" aria-hidden="true">▾</span>
-                    </button>
-                    <div class="filter-content" id="enrichment-filters">
-                        <!-- Search by description -->
-                        <div class="form-control mb-4">
-                            <label class="label py-1">
-                                <span class="label-text text-xs">Поиск по описанию</span>
-                            </label>
-                            <input type="text" id="filter-search" class="input input-bordered input-sm w-full"
-                                   placeholder="Введите текст..." oninput="applyFilters()">
-                        </div>
-
-                        <!-- CSV Category filter -->
-                        <div class="form-control mb-4">
-                            <label class="label py-1">
-                                <span class="label-text text-xs">Категория (CSV)</span>
-                            </label>
-                            <select id="filter-csv-cat" class="select select-bordered select-sm w-full" style="height: 3rem; min-height: 3rem;" onchange="applyFilters()">
-                                <option value="">Все категории</option>
-                            </select>
-                        </div>
-
-                        <!-- Amount type (expense/income) -->
-                        <div class="form-control mb-4">
-                            <label class="label py-1">
-                                <span class="label-text text-xs">Тип суммы</span>
-                            </label>
-                            <div class="flex flex-col gap-1">
-                                <label class="label cursor-pointer justify-start gap-2 py-1">
-                                    <input type="radio" name="filter-amount" class="radio radio-sm" value="" checked onchange="applyFilters()">
-                                    <span class="label-text">Все</span>
-                                </label>
-                                <label class="label cursor-pointer justify-start gap-2 py-1">
-                                    <input type="radio" name="filter-amount" class="radio radio-sm radio-error" value="expense" onchange="applyFilters()">
-                                    <span class="label-text text-error">💸 Расходы</span>
-                                </label>
-                                <label class="label cursor-pointer justify-start gap-2 py-1">
-                                    <input type="radio" name="filter-amount" class="radio radio-sm radio-success" value="income" onchange="applyFilters()">
-                                    <span class="label-text text-success">💰 Доходы</span>
-                                </label>
-                            </div>
-                        </div>
-
-                        <!-- Fill status filter -->
-                        <div class="form-control mb-4">
-                            <label class="label py-1">
-                                <span class="label-text text-xs">Статус заполнения</span>
-                            </label>
-                            <select id="filter-status" class="select select-bordered select-sm w-full" style="height: 3rem; min-height: 3rem;" onchange="applyFilters()">
-                                <option value="">Все статусы</option>
-                                <option value="empty">○ Не заполнено</option>
-                                <option value="partial">◐ Частично</option>
-                                <option value="complete">● Готово</option>
-                            </select>
-                        </div>
-
-                        <!-- Empty fields checkboxes -->
-                        <div class="form-control mb-4">
-                            <label class="label py-1">
-                                <span class="label-text text-xs">Пустые поля</span>
-                            </label>
-                            <div class="flex flex-col gap-1">
-                                <label class="label cursor-pointer justify-start gap-2 py-1">
-                                    <input type="checkbox" id="filter-empty-type" class="checkbox checkbox-sm" onchange="applyFilters()">
-                                    <span class="label-text">Без типа</span>
-                                </label>
-                                <label class="label cursor-pointer justify-start gap-2 py-1">
-                                    <input type="checkbox" id="filter-empty-article" class="checkbox checkbox-sm" onchange="applyFilters()">
-                                    <span class="label-text">Без категории</span>
-                                </label>
-                                <label class="label cursor-pointer justify-start gap-2 py-1">
-                                    <input type="checkbox" id="filter-empty-fc" class="checkbox checkbox-sm" onchange="applyFilters()">
-                                    <span class="label-text">Без счёта</span>
-                                </label>
-                            </div>
-                        </div>
-
-                        <div class="divider my-2"></div>
-
-                        <!-- Active filters chips -->
-                        <div id="active-filters" class="mb-4 flex flex-wrap gap-1"></div>
-
-                        <!-- Filter counter -->
-                        <div class="text-center p-3 bg-base-200 rounded-lg">
-                            <div class="text-sm text-base-content/70">Найдено:</div>
-                            <div class="text-2xl font-bold">
-                                <span id="filtered-count">0</span>
-                                <span class="text-base-content/50 text-sm">из</span>
-                                <span id="total-count">0</span>
-                            </div>
-                        </div>
-
-                        <!-- Clear filters button -->
-                        <button type="button" class="btn btn-ghost btn-sm w-full mt-3" onclick="clearAllFilters()" id="clear-filters-btn" style="display: none;">
+            <!-- Sticky Top Enrichment Toolbar (L2 Full-Width Workspace) -->
+            <div id="enrichment-toolbar" class="enrichment-toolbar" role="toolbar" aria-label="Фильтры и массовые операции импорта">
+                <div class="flex flex-wrap items-center justify-between gap-2 w-full">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button type="button" id="filter-toggle" class="btn btn-sm btn-outline gap-1.5" onclick="toggleFilterPanel()" aria-controls="enrichment-filters" aria-expanded="false">
+                            <span>Фильтры</span>
+                            <span id="active-filter-count" class="badge badge-primary badge-xs hidden">0</span>
+                        </button>
+                        <button type="button" id="bulk-edit-toggle" class="btn btn-sm btn-outline gap-1.5" onclick="toggleBulkPanel()" aria-controls="bulk-panel-filtered" aria-expanded="false">
+                            ⚡ Массовое изменение
+                        </button>
+                        <span class="text-xs text-base-content/70 ml-1">
+                            Найдено: <strong id="filtered-count">0</strong> из <span id="total-count">0</span>
+                        </span>
+                    </div>
+                    <div id="active-filters-bar" class="active-filters-bar hidden">
+                        <div id="active-filters" class="flex flex-wrap items-center gap-1"></div>
+                        <button type="button" class="btn btn-ghost btn-xs text-error" onclick="clearAllFilters()" id="clear-filters-btn" style="display: none;">
                             ✕ Сбросить фильтры
                         </button>
                     </div>
-                    <details class="enrichment-secondary text-sm">
-                        <summary>Другие действия</summary>
-                        <button type="button" class="btn btn-ghost btn-sm w-full" onclick="this.closest('details').open = false; resetWorkflow()">Начать заново</button>
-                        <button type="button" id="delete-selected-btn" class="btn btn-ghost btn-sm text-error w-full" onclick="this.closest('details').open = false; deleteFilteredRecords()" disabled>Удалить выбранные</button>
-                    </details>
-                </aside>
+                </div>
+            </div>
 
-                <!-- Main content area -->
-                <div class="flex-1 min-w-0">
-                    <!-- Bulk Panel for Filtered Records -->
-                    <div id="bulk-panel-filtered" class="bulk-panel-filtered">
-                        <div class="flex items-center justify-between flex-wrap gap-4">
-                            <div class="flex items-center gap-2">
-                                <span class="text-lg font-semibold">⚡ Применить к</span>
-                                <span class="filter-count-badge" id="bulk-filtered-count">0</span>
-                                <span>отфильтрованным записям:</span>
-                            </div>
-                            <div class="flex gap-3 flex-wrap items-center">
-                                <div class="flex items-center gap-1">
-                                    <select id="bulk-filtered-type" class="select select-bordered select-sm w-28" onchange="updateBulkFilteredArticles()">
-                                        <option value="">Тип</option>
-                                        <option value="expense">💸 Расход</option>
-                                        <option value="income">💰 Доход</option>
-                                    </select>
-                                    <select id="bulk-filtered-article" class="select select-bordered select-sm w-96">
-                                        <option value="">Категория</option>
-                                    </select>
-                                </div>
-                                <div class="flex items-center gap-1">
-                                    <select id="bulk-filtered-fc" class="select select-bordered select-sm w-32">
-                                        <option value="">Счёт</option>
-                                    </select>
-                                    <select id="bulk-filtered-cc" class="select select-bordered select-sm w-32">
-                                        <option value="">МЗ</option>
-                                    </select>
-                                </div>
-                                <div class="flex items-center gap-1">
-                                    <select id="bulk-filtered-record-type" class="select select-bordered select-sm w-24">
-                                        <option value="">Тип</option>
-                                        <option value="fact">Факт</option>
-                                        <option value="plan">План</option>
-                                    </select>
-                                    <button type="button" class="btn btn-sm btn-accent" onclick="applyBulkToFiltered()">
-                                        Применить
-                                    </button>
-                                </div>
-                            </div>
+            <!-- Expandable Filter Panel (collapsed by default) -->
+            <div id="enrichment-filters" class="enrichment-filters-panel hidden" aria-label="Панель фильтров обогащения">
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-start">
+                    <!-- Search by description -->
+                    <div class="form-control">
+                        <label class="label py-0.5">
+                            <span class="label-text text-xs">Поиск по описанию</span>
+                        </label>
+                        <input type="text" id="filter-search" class="input input-bordered input-sm w-full"
+                               placeholder="Введите текст..." oninput="applyFilters()">
+                    </div>
+
+                    <!-- CSV Category filter -->
+                    <div class="form-control">
+                        <label class="label py-0.5">
+                            <span class="label-text text-xs">Категория (CSV)</span>
+                        </label>
+                        <select id="filter-csv-cat" class="select select-bordered select-sm w-full" onchange="applyFilters()">
+                            <option value="">Все категории</option>
+                        </select>
+                    </div>
+
+                    <!-- Fill status filter -->
+                    <div class="form-control">
+                        <label class="label py-0.5">
+                            <span class="label-text text-xs">Статус заполнения</span>
+                        </label>
+                        <select id="filter-status" class="select select-bordered select-sm w-full" onchange="applyFilters()">
+                            <option value="">Все статусы</option>
+                            <option value="empty">○ Не заполнено</option>
+                            <option value="partial">◐ Частично</option>
+                            <option value="complete">● Готово</option>
+                        </select>
+                    </div>
+
+                    <!-- Amount type (expense/income) -->
+                    <div class="form-control">
+                        <label class="label py-0.5">
+                            <span class="label-text text-xs">Тип суммы</span>
+                        </label>
+                        <div class="flex flex-wrap gap-2 pt-1">
+                            <label class="label cursor-pointer justify-start gap-1.5 py-0">
+                                <input type="radio" name="filter-amount" class="radio radio-xs" value="" checked onchange="applyFilters()">
+                                <span class="label-text text-xs">Все</span>
+                            </label>
+                            <label class="label cursor-pointer justify-start gap-1.5 py-0">
+                                <input type="radio" name="filter-amount" class="radio radio-xs radio-error" value="expense" onchange="applyFilters()">
+                                <span class="label-text text-xs text-error">💸 Расходы</span>
+                            </label>
+                            <label class="label cursor-pointer justify-start gap-1.5 py-0">
+                                <input type="radio" name="filter-amount" class="radio radio-xs radio-success" value="income" onchange="applyFilters()">
+                                <span class="label-text text-xs text-success">💰 Доходы</span>
+                            </label>
                         </div>
                     </div>
 
-                    <!-- Staging Table -->
-                    <div class="overflow-x-auto">
-                        <table class="table table-zebra table-sm staging-table" id="staging-table">
-                            <thead>
-                                <tr>
-                                    <th data-col="checkbox" style="width: 40px;"><input type="checkbox" class="checkbox checkbox-sm" id="header-select-all" aria-label="Выбрать все видимые строки" onchange="toggleSelectAll(this)" /></th>
-                                    <th data-col="status" style="width: 215px;">Проверка<div class="resize-handle"></div></th>
-                                    <th data-col="date" style="width: 100px;">Дата<div class="resize-handle"></div></th>
-                                    <th data-col="amount" style="width: 150px;">Сумма, ₽<div class="resize-handle"></div></th>
-                                    <th data-col="description" style="width: 200px;">Описание<div class="resize-handle"></div></th>
-                                    <th data-col="csv_category" class="text-xs text-base-content/60" style="width: 150px;">Категория (CSV)<div class="resize-handle"></div></th>
-                                    <th data-col="comment" style="width: 150px;">Комментарий<div class="resize-handle"></div></th>
-                                    <th data-col="type" style="width: 110px;">Тип<div class="resize-handle"></div></th>
-                                    <th data-col="article" style="width: 180px;">Категория<div class="resize-handle"></div></th>
-                                    <th data-col="fc" style="width: 130px;">Счет<div class="resize-handle"></div></th>
-                                    <th data-col="cc" style="width: 130px;">МЗ<div class="resize-handle"></div></th>
-                                    <th data-col="record_type" style="width: 100px;">Тип записи<div class="resize-handle"></div></th>
-                                    <th data-col="actions" style="width: 60px;">Действия</th>
-                                </tr>
-                            </thead>
-                            <tbody id="staging-table-body"></tbody>
-                        </table>
+                    <!-- Empty fields checkboxes -->
+                    <div class="form-control">
+                        <label class="label py-0.5">
+                            <span class="label-text text-xs">Пустые поля</span>
+                        </label>
+                        <div class="flex flex-wrap gap-2 pt-1">
+                            <label class="label cursor-pointer justify-start gap-1.5 py-0">
+                                <input type="checkbox" id="filter-empty-type" class="checkbox checkbox-xs" onchange="applyFilters()">
+                                <span class="label-text text-xs">Без типа</span>
+                            </label>
+                            <label class="label cursor-pointer justify-start gap-1.5 py-0">
+                                <input type="checkbox" id="filter-empty-article" class="checkbox checkbox-xs" onchange="applyFilters()">
+                                <span class="label-text text-xs">Без категории</span>
+                            </label>
+                            <label class="label cursor-pointer justify-start gap-1.5 py-0">
+                                <input type="checkbox" id="filter-empty-fc" class="checkbox checkbox-xs" onchange="applyFilters()">
+                                <span class="label-text text-xs">Без счёта</span>
+                            </label>
+                        </div>
                     </div>
+                </div>
+            </div>
 
-                    <!-- Spreadsheet Status Bar -->
+            <!-- On-Demand Bulk Edit Panel (collapsed by default, explicit scope) -->
+            <div id="bulk-panel-filtered" class="bulk-panel-filtered hidden">
+                <div class="flex items-center justify-between flex-wrap gap-3">
+                    <div class="flex items-center flex-wrap gap-2">
+                        <span class="text-sm font-semibold">⚡ Применить к</span>
+                        <select id="bulk-apply-scope" class="select select-bordered select-sm w-44" aria-label="Область массового изменения" onchange="updateBulkPanel()">
+                            <option value="filtered" selected>отфильтрованным</option>
+                            <option value="selected">выбранным строкам</option>
+                        </select>
+                        <span class="filter-count-badge" id="bulk-filtered-count">0</span>
+                        <span class="filter-count-badge hidden" id="bulk-selected-count">0</span>
+                    </div>
+                    <div class="flex gap-2 flex-wrap items-center">
+                        <select id="bulk-filtered-type" class="select select-bordered select-sm w-28" onchange="updateBulkFilteredArticles()">
+                            <option value="">Тип</option>
+                            <option value="expense">💸 Расход</option>
+                            <option value="income">💰 Доход</option>
+                        </select>
+                        <input type="hidden" id="bulk-filtered-article" value="" />
+                        <button type="button" id="bulk-filtered-article-trigger" class="select select-bordered select-sm w-56 text-left category-picker-trigger" onclick="openBulkCategoryPicker(this)" aria-haspopup="listbox" aria-expanded="false">Категория</button>
+                        <select id="bulk-filtered-fc" class="select select-bordered select-sm w-36">
+                            <option value="">Счёт</option>
+                        </select>
+                        <select id="bulk-filtered-cc" class="select select-bordered select-sm w-36">
+                            <option value="">МЗ</option>
+                        </select>
+                        <select id="bulk-filtered-record-type" class="select select-bordered select-sm w-28">
+                            <option value="">Тип записи</option>
+                            <option value="fact">Факт</option>
+                            <option value="plan">План</option>
+                        </select>
+                        <button type="button" id="bulk-apply-btn" class="btn btn-sm btn-accent" onclick="applyBulkToFiltered()">
+                            Применить
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Full-Width Scrollable Staging Table with Sticky Header -->
+            <div id="staging-table-scroll" class="staging-table-scroll">
+                <table class="table table-zebra table-sm staging-table" id="staging-table">
+                    <thead>
+                        <tr>
+                            <th data-col="checkbox" style="width: 40px;"><input type="checkbox" class="checkbox checkbox-sm" id="header-select-all" aria-label="Выбрать все видимые строки" onchange="toggleSelectAll(this)" /></th>
+                            <th data-col="status" style="width: 180px;">Проверка<div class="resize-handle"></div></th>
+                            <th data-col="date" style="width: 96px;">Дата<div class="resize-handle"></div></th>
+                            <th data-col="amount" style="width: 120px;">Сумма, ₽<div class="resize-handle"></div></th>
+                            <th data-col="description" style="width: 220px;">Описание<div class="resize-handle"></div></th>
+                            <th data-col="csv_category" class="text-xs text-base-content/60" style="width: 135px;">Категория (CSV)<div class="resize-handle"></div></th>
+                            <th data-col="comment" style="width: 140px;">Комментарий<div class="resize-handle"></div></th>
+                            <th data-col="type" style="width: 108px;">Тип<div class="resize-handle"></div></th>
+                            <th data-col="article" style="width: 190px;">Категория<div class="resize-handle"></div></th>
+                            <th data-col="fc" style="width: 130px;">Счет<div class="resize-handle"></div></th>
+                            <th data-col="cc" style="width: 120px;">МЗ<div class="resize-handle"></div></th>
+                            <th data-col="record_type" style="width: 96px;">Тип записи<div class="resize-handle"></div></th>
+                            <th data-col="actions" style="width: 56px;">Действия</th>
+                        </tr>
+                    </thead>
+                    <tbody id="staging-table-body"></tbody>
+                </table>
+            </div>
+
+            <!-- Sticky Bottom Enrichment Action Bar (above mobile/tablet FAB, right clearance for desktop FAB) -->
+            <div id="enrichment-action-bar" class="enrichment-action-bar" aria-label="Выбор строк и подтверждение импорта">
+                <div class="flex flex-wrap items-center gap-3 min-w-0">
+                    <label class="flex items-center gap-2 cursor-pointer text-sm font-medium shrink-0">
+                        <input type="checkbox" id="workspace-select-all" class="checkbox checkbox-sm" onchange="toggleSelectAll(this)">
+                        <span>Выбрать все видимые</span>
+                    </label>
                     <div class="spreadsheet-status-bar" id="spreadsheet-status-bar">
                         <div class="status-item">
                             <span class="label">Выбрано:</span>
@@ -504,10 +492,22 @@
                         </div>
                         <div class="status-last-action" id="status-last-action"></div>
                     </div>
-
-                    <div id="import-result" class="mt-4"></div>
+                </div>
+                <div class="flex items-center gap-2 ml-auto shrink-0">
+                    <details id="enrichment-more-actions" class="enrichment-more-actions text-sm">
+                        <summary class="btn btn-ghost btn-sm">Другие действия</summary>
+                        <div class="enrichment-more-menu">
+                            <button type="button" class="btn btn-ghost btn-sm justify-start w-full" onclick="this.closest('details').open = false; resetWorkflow()">Начать заново</button>
+                            <button type="button" id="delete-selected-btn" class="btn btn-ghost btn-sm text-error justify-start w-full" onclick="this.closest('details').open = false; deleteFilteredRecords()" disabled>Удалить выбранные</button>
+                        </div>
+                    </details>
+                    <button type="button" id="execute-import-btn" class="btn btn-success btn-sm shrink-0" onclick="executeImport()" disabled>
+                        <span>Импортировать (<span id="import-selection-count">0</span>)</span>
+                    </button>
                 </div>
             </div>
+
+            <div id="import-result" class="mt-4"></div>
         </div>
     </div>
 </div>

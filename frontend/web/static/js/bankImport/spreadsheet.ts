@@ -3,11 +3,18 @@
  * Bank Import Wizard & Enrichment Workspace — Spreadsheet Selection, Resize & Clipboard Module
  */
 
-import { hasActiveFilters, isReadyForImport, renderStagingTable } from './enrichmentTable';
+import {
+    getSelectedIds,
+    hasActiveFilters,
+    isReadyForImport,
+    renderStagingTable,
+    restoreSelectedIds,
+} from './enrichmentTable';
 import {
     COLUMN_WIDTHS_KEY,
     EDITABLE_COLUMNS,
     READONLY_COLUMNS,
+    bumpRowMutationSeq,
     getState,
 } from './state';
 import type { SpreadsheetAnchor, SpreadsheetCellUpdate } from './types';
@@ -233,7 +240,11 @@ function onCellClick(e: MouseEvent): void {
     const cell = target.closest('.cell') as HTMLElement | null;
     if (!cell) return;
 
-    if (target.tagName === 'SELECT' || target.tagName === 'INPUT') {
+    if (
+        target.tagName === 'SELECT' ||
+        target.tagName === 'INPUT' ||
+        Boolean(target.closest('.category-picker-trigger'))
+    ) {
         return;
     }
 
@@ -731,6 +742,12 @@ export async function applySpreadsheetUpdates(updates: SpreadsheetCellUpdate[]):
     });
 
     for (const [recordIdStr, fields] of Object.entries(byRecord)) {
+        if ('article' in fields || 'type' in fields) {
+            bumpRowMutationSeq(parseInt(recordIdStr, 10));
+        }
+    }
+
+    for (const [recordIdStr, fields] of Object.entries(byRecord)) {
         const id = parseInt(recordIdStr, 10);
         const payload: Record<string, string | number | null> = {};
 
@@ -792,7 +809,9 @@ export async function applySpreadsheetUpdates(updates: SpreadsheetCellUpdate[]):
         }
     }
 
+    const preservedSelectedIds = getSelectedIds();
     renderStagingTable();
+    restoreSelectedIds(preservedSelectedIds);
     setTimeout(() => {
         restoreSpreadsheetSelection(selectionCoords);
         initCellSelection();
