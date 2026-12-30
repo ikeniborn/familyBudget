@@ -174,6 +174,77 @@ export function showConfirmDialog(
     });
 }
 
+export function extractApiErrorMessage(payload: unknown, fallback: string): string {
+    if (!payload || typeof payload !== 'object') {
+        return fallback;
+    }
+
+    const rawDetail = (payload as { detail?: unknown }).detail;
+    if (typeof rawDetail === 'string' && rawDetail.trim()) {
+        return rawDetail;
+    }
+
+    if (Array.isArray(rawDetail)) {
+        const messages = rawDetail
+            .map((item) => {
+                if (!item || typeof item !== 'object') return '';
+                const msg =
+                    (item as { msg?: unknown; message?: unknown }).msg ??
+                    (item as { message?: unknown }).message;
+                return typeof msg === 'string' ? msg.trim() : '';
+            })
+            .filter(Boolean);
+        if (messages.length > 0) {
+            return messages.join('; ');
+        }
+    }
+
+    if (rawDetail && typeof rawDetail === 'object') {
+        const detailObj = rawDetail as {
+            message?: unknown;
+            msg?: unknown;
+            errors?: unknown;
+        };
+
+        if (Array.isArray(detailObj.errors)) {
+            const fieldMessages = detailObj.errors
+                .map((item) => {
+                    if (!item || typeof item !== 'object') return '';
+                    const msg =
+                        (item as { message?: unknown; msg?: unknown }).message ??
+                        (item as { msg?: unknown }).msg;
+                    return typeof msg === 'string' ? msg.trim() : '';
+                })
+                .filter(Boolean);
+            if (fieldMessages.length > 0) {
+                return fieldMessages.join('; ');
+            }
+        }
+
+        if (typeof detailObj.message === 'string' && detailObj.message.trim()) {
+            return detailObj.message;
+        }
+
+        if (detailObj.message && typeof detailObj.message === 'object') {
+            const nestedMsg = (detailObj.message as { message?: unknown }).message;
+            if (typeof nestedMsg === 'string' && nestedMsg.trim()) {
+                return nestedMsg;
+            }
+        }
+
+        if (typeof detailObj.msg === 'string' && detailObj.msg.trim()) {
+            return detailObj.msg;
+        }
+    }
+
+    const topMessage = (payload as { message?: unknown }).message;
+    if (typeof topMessage === 'string' && topMessage.trim()) {
+        return topMessage;
+    }
+
+    return fallback;
+}
+
 export function translateImportError(message: string): string {
     const assignBothMatch = message.match(/Assign category and account to staging record (\d+)/);
     if (assignBothMatch) {

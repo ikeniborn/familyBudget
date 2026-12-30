@@ -3,6 +3,7 @@
  */
 
 import { confirmAndClearStagingByBank } from './bankAndUpload';
+import type { UploadWorkflowGuard } from './bankAndUpload';
 import { loadStagingTable } from './enrichmentTable';
 import { getGlobalBridge, getState, logImportDebug } from './state';
 import type {
@@ -13,10 +14,54 @@ import type {
     ParseResponse,
     SavedMappingResponse,
 } from './types';
-import { renderParseReport, showNotification, updateProgressIndicator } from './uiHelpers';
+import {
+    extractApiErrorMessage,
+    renderParseReport,
+    showNotification,
+    updateProgressIndicator,
+} from './uiHelpers';
 
 export interface ShowMappingOptions {
     skipLoadSavedMapping?: boolean;
+}
+
+function extractDefaultMappingFrom404(payload: unknown): ColumnMapping | null {
+    if (!payload || typeof payload !== 'object') return null;
+
+    const top = payload as {
+        default_mapping?: unknown;
+        detail?: unknown;
+    };
+    const detail =
+        top.detail && typeof top.detail === 'object'
+            ? (top.detail as { default_mapping?: unknown; message?: unknown })
+            : null;
+    const nestedMessage =
+        detail?.message && typeof detail.message === 'object'
+            ? (detail.message as { default_mapping?: unknown })
+            : null;
+
+    const candidate =
+        detail?.default_mapping ?? nestedMessage?.default_mapping ?? top.default_mapping;
+    if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+        return candidate as ColumnMapping;
+    }
+    return null;
+}
+
+export function normalizeDelimiterValue(delimiter: string | null | undefined): string | null {
+    if (!delimiter) return null;
+    return delimiter === 'tab' ? '\t' : delimiter;
+}
+
+export function isDelimiterCompatible(
+    savedDelimiter: string | null | undefined,
+    analyzedDelimiter: string | null | undefined
+): boolean {
+    const normSaved = normalizeDelimiterValue(savedDelimiter);
+    const normAnalyzed = normalizeDelimiterValue(analyzedDelimiter);
+    if (!normSaved || !normAnalyzed) return true;
+    return normSaved === normAnalyzed;
 }
 
 export function isMappingCompatibleWithHeaders(
@@ -47,6 +92,7 @@ export async function loadSavedMapping(bankId: number | null): Promise<void> {
     if (!bankId || state.selectedBankId === null) {
         state.savedMappingId = null;
         state.savedTransformations = null;
+        state.currentMapping = {};
         updateApplyMappingButtonState();
         return;
     }
@@ -72,17 +118,17 @@ export async function loadSavedMapping(bankId: number | null): Promise<void> {
         } else if (response.status === 404) {
             state.savedMappingId = null;
             state.savedTransformations = null;
+            state.currentMapping = {};
 
             try {
-                const errorData = (await response.json()) as {
-                    detail?: { default_mapping?: ColumnMapping };
-                };
+                const errorData: unknown = await response.json();
+                const defaultMapping = extractDefaultMappingFrom404(errorData);
                 if (
                     seq === state.mappingLoadSeq &&
                     state.selectedBankId === bankId &&
-                    errorData.detail?.default_mapping
+                    defaultMapping
                 ) {
-                    state.currentMapping = errorData.detail.default_mapping;
+                    state.currentMapping = { ...defaultMapping };
                 }
             } catch {
                 // Ignore empty 404 JSON body
@@ -93,6 +139,7 @@ export async function loadSavedMapping(bankId: number | null): Promise<void> {
             console.error(`Error loading mapping: ${response.status} ${response.statusText}`);
             state.savedMappingId = null;
             state.savedTransformations = null;
+            state.currentMapping = {};
             updateApplyMappingButtonState();
         }
     } catch (error) {
@@ -100,6 +147,7 @@ export async function loadSavedMapping(bankId: number | null): Promise<void> {
         console.error('Network error loading saved mapping:', error);
         state.savedMappingId = null;
         state.savedTransformations = null;
+        state.currentMapping = {};
         updateApplyMappingButtonState();
     }
 }
@@ -129,6 +177,9 @@ export async function showMappingStep(
 
     if (!options?.skipLoadSavedMapping) {
         await loadSavedMapping(state.selectedBankId);
+        if (!state.selectedBankId) {
+            return;
+        }
     }
 
     const step1 = document.getElementById('step-1-bank-selection');
@@ -149,12 +200,15 @@ export async function showMappingStep(
         'mapping-number-format'
     ) as HTMLSelectElement | null;
 
+    const hasUnparsedUpload = Boolean(state.uploadedFileId && !state.uploadedFileParsed);
+
     if (delimiterSelect) {
-        if (state.savedTransformations?.delimiter) {
-            delimiterSelect.value =
-                state.savedTransformations.delimiter === '\t'
-                    ? 'tab'
-                    : state.savedTransformations.delimiter;
+        const savedDelimiter = state.savedTransformations?.delimiter;
+        const useSavedDelimiter =
+            Boolean(savedDelimiter) &&
+            (!hasUnparsedUpload || isDelimiterCompatible(savedDelimiter, state.csvDelimiter));
+        if (useSavedDelimiter && savedDelimiter) {
+            delimiterSelect.value = savedDelimiter === '\t' ? 'tab' : savedDelimiter;
         } else {
             delimiterSelect.value = 'auto';
         }
@@ -177,7 +231,6 @@ export async function showMappingStep(
         logImportDebug('[MAPPING] Will restore additional_description_columns:', savedCols);
     }
 
-    const hasUnparsedUpload = Boolean(state.uploadedFileId && !state.uploadedFileParsed);
     const saveMappingBtn = document.getElementById('save-mapping-btn') as HTMLButtonElement | null;
     if (saveMappingBtn) {
         saveMappingBtn.style.display = 'inline-flex';
@@ -188,6 +241,9 @@ export async function showMappingStep(
 
     if (hasUnparsedUpload) {
         await loadCsvPreview();
+        if (!state.selectedBankId) {
+            return;
+        }
     } else if (state.csvHeaders.length > 0) {
         renderCsvPreview();
         const statusEl = document.getElementById('delimiter-preview-status');
@@ -239,6 +295,19 @@ export function backFromMapping(): void {
 export async function onDelimiterChange(): Promise<void> {
     const state = getState();
     if (state.uploadedFileId && !state.uploadedFileParsed) {
+        const previousHeaders = state.csvHeaders;
+        (['fact_date', 'amount', 'description', 'csv_category'] as const).forEach((key) => {
+            const select = document.getElementById(`mapping-${key}`) as HTMLSelectElement | null;
+            if (!select) return;
+            if (select.value) {
+                state.currentMapping[key] = select.value;
+            } else {
+                const prevMapped = state.currentMapping[key];
+                if (prevMapped && previousHeaders.includes(prevMapped)) {
+                    state.currentMapping[key] = '';
+                }
+            }
+        });
         await loadCsvPreview();
         renderMappingTable();
     }
@@ -281,8 +350,8 @@ export async function loadCsvPreview(): Promise<void> {
             }
 
             if (!response.ok) {
-                const error = (await response.json().catch(() => ({}))) as { detail?: string };
-                throw new Error(error.detail || 'Analysis failed');
+                const error = await response.json().catch(() => ({}));
+                throw new Error(extractApiErrorMessage(error, 'Analysis failed'));
             }
 
             const data = (await response.json()) as AnalyzeResponse;
@@ -334,8 +403,8 @@ export async function loadCsvPreview(): Promise<void> {
             }
 
             if (!response.ok) {
-                const error = (await response.json().catch(() => ({}))) as { detail?: string };
-                throw new Error(error.detail || 'Preview failed');
+                const error = await response.json().catch(() => ({}));
+                throw new Error(extractApiErrorMessage(error, 'Preview failed'));
             }
 
             const data = (await response.json()) as AnalyzeResponse;
@@ -546,17 +615,15 @@ export function renderMappingTable(): void {
         emptyOption.textContent = '-- Не сопоставлено --';
         select.appendChild(emptyOption);
 
-        const headersForSelect = [...state.csvHeaders];
         const currentVal = state.currentMapping[field.key];
-        if (currentVal && !headersForSelect.includes(currentVal)) {
-            headersForSelect.push(currentVal);
-        }
+        const matchedHeader =
+            currentVal && state.csvHeaders.includes(currentVal) ? currentVal : '';
 
-        headersForSelect.forEach((header) => {
+        state.csvHeaders.forEach((header) => {
             const option = document.createElement('option');
             option.value = header;
             option.textContent = header;
-            if (currentVal === header) {
+            if (matchedHeader === header) {
                 option.selected = true;
             }
             select.appendChild(option);
@@ -600,11 +667,12 @@ export function renderMappingTable(): void {
             selectCell.appendChild(additionalDiv);
         }
 
-        if (state.csvSampleRows.length > 0) {
-            const selectedHeader = currentVal || select.value;
-            if (selectedHeader && state.csvSampleRows[0][selectedHeader]) {
-                exampleCell.textContent = state.csvSampleRows[0][selectedHeader];
-            }
+        if (
+            state.csvSampleRows.length > 0 &&
+            matchedHeader &&
+            state.csvSampleRows[0][matchedHeader]
+        ) {
+            exampleCell.textContent = state.csvSampleRows[0][matchedHeader];
         }
 
         row.appendChild(labelCell);
@@ -696,8 +764,8 @@ export async function saveMapping(): Promise<boolean> {
         });
 
         if (!response.ok) {
-            const error = (await response.json().catch(() => ({}))) as { detail?: string };
-            throw new Error(error.detail || 'Failed to save mapping');
+            const error = await response.json().catch(() => ({}));
+            throw new Error(extractApiErrorMessage(error, 'Failed to save mapping'));
         }
 
         const result = (await response.json()) as SavedMappingResponse;
@@ -719,45 +787,60 @@ export async function saveMapping(): Promise<boolean> {
     }
 }
 
-export async function parseWithMapping(): Promise<boolean> {
+export async function parseWithMapping(guard?: UploadWorkflowGuard): Promise<boolean> {
     const state = getState();
     if (!state.uploadedFileId) {
         showNotification('Сначала загрузите файл', 'error');
         return false;
     }
 
+    const targetBankId = guard?.targetBankId ?? state.selectedBankId;
+    const targetFileId = state.uploadedFileId;
+    const isStale = (): boolean =>
+        Boolean(guard?.signal?.aborted) ||
+        (guard !== undefined && guard.seq !== state.uploadWorkflowSeq) ||
+        state.selectedBankId !== targetBankId ||
+        state.uploadedFileId !== targetFileId;
+
+    if (isStale()) {
+        return false;
+    }
+
     if (!state.savedMappingId) {
         const saved = await saveMapping();
-        if (!saved || !state.savedMappingId) {
+        if (!saved || !state.savedMappingId || isStale()) {
             return false;
         }
     }
 
     try {
         const cleared = await confirmAndClearStagingByBank();
-        if (!cleared) {
+        if (!cleared || isStale()) {
             return false;
         }
 
-        const response = await fetch(`/api/v1/import/files/${state.uploadedFileId}/parse`, {
+        const response = await fetch(`/api/v1/import/files/${targetFileId}/parse`, {
             method: 'POST',
             credentials: 'include',
+            signal: guard?.signal,
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ mapping_id: state.savedMappingId }),
         });
 
+        if (isStale()) {
+            return false;
+        }
+
         if (!response.ok) {
-            const error = (await response.json().catch(() => ({}))) as {
-                detail?: string | { message?: string };
-            };
-            const msg =
-                typeof error.detail === 'string'
-                    ? error.detail
-                    : error.detail?.message || 'Parse failed';
-            throw new Error(msg);
+            const error = await response.json().catch(() => ({}));
+            throw new Error(extractApiErrorMessage(error, 'Parse failed'));
         }
 
         const result = (await response.json()) as ParseResponse;
+        if (isStale()) {
+            return false;
+        }
+
         state.uploadedFileParsed = true;
         renderParseReport(result);
         showNotification(`Успешно разобрано ${result.total_inserted} записей`, 'success');
@@ -765,6 +848,9 @@ export async function parseWithMapping(): Promise<boolean> {
         await loadStagingTable();
         return true;
     } catch (error) {
+        if ((error instanceof Error && error.name === 'AbortError') || isStale()) {
+            return false;
+        }
         console.error('Parse error:', error);
         const msg = error instanceof Error ? error.message : String(error);
         showNotification(`Ошибка парсинга: ${msg}`, 'error');

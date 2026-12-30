@@ -95,6 +95,8 @@ export interface BankImportState {
     csvPreviewAbort: AbortController | null;
     stagingLoadSeq: number;
     stagingLoadAbort: AbortController | null;
+    uploadWorkflowSeq: number;
+    uploadWorkflowAbort: AbortController | null;
 }
 
 const state: BankImportState = {
@@ -147,6 +149,8 @@ const state: BankImportState = {
     csvPreviewAbort: null,
     stagingLoadSeq: 0,
     stagingLoadAbort: null,
+    uploadWorkflowSeq: 0,
+    uploadWorkflowAbort: null,
 };
 
 export function getState(): BankImportState {
@@ -187,6 +191,12 @@ export function invalidateInFlightRequests(): void {
     if (state.stagingLoadAbort) {
         state.stagingLoadAbort.abort();
         state.stagingLoadAbort = null;
+    }
+
+    state.uploadWorkflowSeq += 1;
+    if (state.uploadWorkflowAbort) {
+        state.uploadWorkflowAbort.abort();
+        state.uploadWorkflowAbort = null;
     }
 }
 

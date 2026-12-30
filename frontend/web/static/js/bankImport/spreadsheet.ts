@@ -11,7 +11,7 @@ import {
     getState,
 } from './state';
 import type { SpreadsheetAnchor, SpreadsheetCellUpdate } from './types';
-import { showNotification } from './uiHelpers';
+import { extractApiErrorMessage, showNotification } from './uiHelpers';
 
 export interface SavedCellCoord {
     recordId: string | undefined;
@@ -780,13 +780,8 @@ export async function applySpreadsheetUpdates(updates: SpreadsheetCellUpdate[]):
                         Object.assign(state.filteredRecords[filteredIdx], payload);
                     }
                 } else {
-                    const errorData = (await response.json().catch(() => ({}))) as {
-                        detail?: string | { message?: string };
-                    };
-                    const detail =
-                        typeof errorData.detail === 'string'
-                            ? errorData.detail
-                            : errorData.detail?.message || 'Ошибка сохранения ячейки';
+                    const errorData = await response.json().catch(() => ({}));
+                    const detail = extractApiErrorMessage(errorData, 'Ошибка сохранения ячейки');
                     showNotification(`Ошибка обновления: ${detail}`, 'error');
                 }
             } catch (error) {

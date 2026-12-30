@@ -19,6 +19,7 @@ import type { RegistryMatch, StagingRecord } from './types';
 import {
     BANK_ROW_REASONS,
     bankAmountLabel,
+    extractApiErrorMessage,
     showConfirmDialog,
     showNotification,
     translateImportError,
@@ -472,8 +473,8 @@ export async function updateStagingRecordType(stagingId: number, value: string):
         });
 
         if (!response.ok) {
-            const error = (await response.json().catch(() => ({}))) as { detail?: string };
-            throw new Error(error.detail || 'Update failed');
+            const error = await response.json().catch(() => ({}));
+            throw new Error(extractApiErrorMessage(error, 'Update failed'));
         }
 
         const recordIndex = state.stagingRecords.findIndex((r) => r.id === stagingId);
@@ -605,8 +606,8 @@ export async function updateStagingField(
         });
 
         if (!response.ok) {
-            const error = (await response.json().catch(() => ({}))) as { detail?: string };
-            throw new Error(error.detail || 'Update failed');
+            const error = await response.json().catch(() => ({}));
+            throw new Error(extractApiErrorMessage(error, 'Update failed'));
         }
 
         const record = state.stagingRecords.find((r) => r.id === stagingId);
@@ -666,8 +667,8 @@ export async function deleteStagingRecord(stagingId: number): Promise<void> {
         });
 
         if (!response.ok) {
-            const error = (await response.json().catch(() => ({}))) as { detail?: string };
-            throw new Error(error.detail || 'Delete failed');
+            const error = await response.json().catch(() => ({}));
+            throw new Error(extractApiErrorMessage(error, 'Delete failed'));
         }
 
         showNotification('Запись удалена', 'success');
@@ -701,8 +702,8 @@ export async function deleteSelectedRecords(): Promise<void> {
         });
 
         if (!response.ok) {
-            const error = (await response.json().catch(() => ({}))) as { detail?: string };
-            throw new Error(error.detail || 'Bulk delete failed');
+            const error = await response.json().catch(() => ({}));
+            throw new Error(extractApiErrorMessage(error, 'Bulk delete failed'));
         }
 
         const result = (await response.json()) as { message?: string };
@@ -726,8 +727,8 @@ export async function updateStagingComment(stagingId: number, comment: string): 
         });
 
         if (!response.ok) {
-            const error = (await response.json().catch(() => ({}))) as { detail?: string };
-            throw new Error(error.detail || 'Update failed');
+            const error = await response.json().catch(() => ({}));
+            throw new Error(extractApiErrorMessage(error, 'Update failed'));
         }
 
         const recordIndex = state.stagingRecords.findIndex((r) => r.id === stagingId);
@@ -922,8 +923,8 @@ export async function executeImport(): Promise<void> {
                         BANK_ROW_REASONS[detail.code]
                     ) {
                         errorMessage = BANK_ROW_REASONS[detail.code];
-                    } else if (typeof errorData.message === 'string') {
-                        errorMessage = errorData.message;
+                    } else {
+                        errorMessage = extractApiErrorMessage(errorData, errorMessage);
                     }
 
                     errorMessage = translateImportError(errorMessage);
@@ -1409,18 +1410,8 @@ export async function applyBulkToFiltered(): Promise<void> {
             });
 
             if (!response.ok) {
-                const errorData = (await response.json().catch(() => ({}))) as {
-                    detail?: string | Array<{ msg: string }> | { msg?: string };
-                };
-                let errorMessage = 'Ошибка обновления';
-                if (typeof errorData.detail === 'string') {
-                    errorMessage = errorData.detail;
-                } else if (Array.isArray(errorData.detail)) {
-                    errorMessage = errorData.detail.map((e) => e.msg).join('; ');
-                } else if (errorData.detail?.msg) {
-                    errorMessage = errorData.detail.msg;
-                }
-                throw new Error(errorMessage);
+                const errorData = await response.json().catch(() => ({}));
+                throw new Error(extractApiErrorMessage(errorData, 'Ошибка обновления'));
             }
 
             const result = (await response.json()) as { updated_count?: number };
@@ -1489,8 +1480,8 @@ export async function deleteFilteredRecords(): Promise<void> {
         });
 
         if (!response.ok) {
-            const error = (await response.json().catch(() => ({}))) as { detail?: string };
-            throw new Error(error.detail || 'Ошибка удаления');
+            const error = await response.json().catch(() => ({}));
+            throw new Error(extractApiErrorMessage(error, 'Ошибка удаления'));
         }
 
         const result = (await response.json()) as { message?: string };

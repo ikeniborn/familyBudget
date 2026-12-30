@@ -20,10 +20,13 @@ import { http, HttpResponse } from 'msw';
 import { server } from '../../setup/msw';
 import {
     backFromMapping,
+    createBank,
     getState,
     initBankImportPage,
     onBankSelected,
+    onDelimiterChange,
     openMappingOnDemand,
+    resetWorkflow,
     resetWorkflowState,
     saveAndParseMapping,
     uploadCSV,
@@ -498,6 +501,26 @@ describe('bankImportWizard (W2 2-screen workflow & modular contracts)', () => {
         await uploadCSV(new Event('submit', { cancelable: true }));
         expect(parseCalls).toBe(0);
         expect(document.getElementById('step-3-mapping')!.style.display).toBe('block');
+
+        // Delimiter mismatch (saved ',' vs analyzed ';') also falls back to Step 3 with 'auto' delimiter
+        backFromMapping();
+        (document.getElementById('force-mapping-checkbox') as HTMLInputElement).checked = false;
+        server.use(
+            http.get('*/api/v1/import/mappings/1', () =>
+                HttpResponse.json({
+                    mapping_id: 10,
+                    mapping: { fact_date: 'Date', amount: 'Amount', description: 'NewDesc' },
+                    transformations: { delimiter: ',' },
+                })
+            )
+        );
+
+        await uploadCSV(new Event('submit', { cancelable: true }));
+        expect(parseCalls).toBe(0);
+        expect(document.getElementById('step-3-mapping')!.style.display).toBe('block');
+        expect((document.getElementById('mapping-delimiter') as HTMLSelectElement).value).toBe(
+            'auto'
+        );
     });
 
     it('opens mapping on demand from Step 4 enrichment without hitting /preview after temp file unlink and returns to enrichment', async () => {
@@ -621,5 +644,306 @@ describe('bankImportWizard (W2 2-screen workflow & modular contracts)', () => {
 
         expect(getState().selectedBankId).toBe(2);
         expect(document.getElementById('staging-info-alert')!.style.display).toBe('none');
+    });
+
+    it('cancels and ignores stale upload/analyze responses when switching banks or resetting workflow mid-flight (RVW-01)', async () => {
+        await initBankImportPage();
+
+        let resolveAnalyze!: () => void;
+        let parseCalls = 0;
+
+        server.use(
+            http.post('*/api/v1/import/upload', () =>
+                HttpResponse.json({ file_id: 70, prior_imported_count: 1 })
+            ),
+            http.get('*/api/v1/import/files/70/analyze', async () => {
+                await new Promise<void>((resolve) => {
+                    resolveAnalyze = resolve;
+                });
+                return HttpResponse.json({
+                    headers: ['Date', 'Amount'],
+                    sample_rows: [{ Date: '2026-11-01', Amount: '-500' }],
+                    total_rows: 1,
+                    delimiter: ';',
+                });
+            }),
+            http.get('*/api/v1/import/mappings/2', () =>
+                HttpResponse.json({
+                    mapping_id: 99,
+                    mapping: { fact_date: 'Date', amount: 'Amount' },
+                })
+            ),
+            http.post('*/api/v1/import/files/70/parse', () => {
+                parseCalls += 1;
+                return HttpResponse.json({ total_rows: 1, total_inserted: 1, rejected_rows: [] });
+            })
+        );
+
+        const bankSelect = document.getElementById('bank-selector') as HTMLSelectElement;
+        bankSelect.value = '1';
+        await onBankSelected();
+
+        attachMockCsvFile('Date;Amount\n2026-11-01;-500');
+        const uploadPromise = uploadCSV(new Event('submit', { cancelable: true }));
+
+        // Wait a microtask tick so /upload resolves and /analyze enters in-flight wait
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        // Switch to Bank 2 while Bank 1's /analyze is in flight
+        bankSelect.value = '2';
+        await onBankSelected();
+
+        resolveAnalyze?.();
+        await uploadPromise;
+
+        expect(getState().selectedBankId).toBe(2);
+        expect(getState().uploadedFileId).toBeNull();
+        expect(getState().csvHeaders).toEqual([]);
+        expect(parseCalls).toBe(0);
+        expect(document.getElementById('step-3-mapping')!.style.display).toBe('none');
+        expect(document.getElementById('step-4-enrichment')!.style.display).toBe('none');
+        // Must not display a false 30s timeout notification on workflow cancellation
+        const toastText = document.getElementById('notification-toast')?.textContent || '';
+        expect(toastText).not.toContain('Превышено время ожидания');
+
+        // Also verify resetWorkflow() mid-upload does not pop open Step 3 or leave stale state
+        let resolveUpload!: () => void;
+        server.use(
+            http.post('*/api/v1/import/upload', async () => {
+                await new Promise<void>((resolve) => {
+                    resolveUpload = resolve;
+                });
+                return HttpResponse.json({ file_id: 71, prior_imported_count: 0 });
+            })
+        );
+
+        const secondUpload = uploadCSV(new Event('submit', { cancelable: true }));
+        resetWorkflow();
+        resolveUpload?.();
+        await secondUpload;
+
+        expect(getState().selectedBankId).toBeNull();
+        expect(getState().uploadedFileId).toBeNull();
+        expect(document.getElementById('step-1-bank-selection')!.style.display).toBe('block');
+        expect(document.getElementById('step-3-mapping')!.style.display).toBe('none');
+    });
+
+    it('does not inject or pre-select missing saved CSV columns in Step 3 mapping table (RVW-02)', async () => {
+        let parseCalls = 0;
+        let savedMappingPayload: Record<string, unknown> | null = null;
+
+        server.use(
+            http.post('*/api/v1/import/upload', () =>
+                HttpResponse.json({ file_id: 80, prior_imported_count: 0 })
+            ),
+            http.get('*/api/v1/import/files/80/analyze', () =>
+                HttpResponse.json({
+                    headers: ['NewDate', 'Amount', 'NewDesc'],
+                    sample_rows: [{ NewDate: '2026-11-01', Amount: '-300', NewDesc: 'Обед' }],
+                    total_rows: 1,
+                    delimiter: ';',
+                })
+            ),
+            http.get('*/api/v1/import/files/80/preview', () =>
+                HttpResponse.json({
+                    headers: ['NewDate', 'Amount', 'NewDesc'],
+                    sample_rows: [{ NewDate: '2026-11-01', Amount: '-300', NewDesc: 'Обед' }],
+                    total_rows: 1,
+                    delimiter: ';',
+                })
+            ),
+            http.get('*/api/v1/import/mappings/1', () =>
+                HttpResponse.json({
+                    mapping_id: 12,
+                    mapping: {
+                        fact_date: 'OldDate',
+                        amount: 'Amount',
+                        description: 'OldDesc',
+                    },
+                })
+            ),
+            http.post('*/api/v1/import/mappings', async ({ request }) => {
+                savedMappingPayload = (await request.json()) as Record<string, unknown>;
+                return HttpResponse.json({
+                    mapping_id: 12,
+                    mapping: savedMappingPayload.mapping,
+                    transformations: savedMappingPayload.transformations,
+                });
+            }),
+            http.post('*/api/v1/import/files/80/parse', () => {
+                parseCalls += 1;
+                return HttpResponse.json({ total_rows: 1, total_inserted: 1, rejected_rows: [] });
+            })
+        );
+
+        await initBankImportPage();
+        (document.getElementById('bank-selector') as HTMLSelectElement).value = '1';
+        await onBankSelected();
+
+        attachMockCsvFile('NewDate;Amount;NewDesc\n2026-11-01;-300;Обед');
+        await uploadCSV(new Event('submit', { cancelable: true }));
+
+        expect(document.getElementById('step-3-mapping')!.style.display).toBe('block');
+
+        const factDateSelect = document.getElementById('mapping-fact_date') as HTMLSelectElement;
+        const amountSelect = document.getElementById('mapping-amount') as HTMLSelectElement;
+        const descSelect = document.getElementById('mapping-description') as HTMLSelectElement;
+
+        const factDateOptions = Array.from(factDateSelect.options).map((o) => o.value);
+        expect(factDateOptions).toEqual(['', 'NewDate', 'Amount', 'NewDesc']);
+        expect(factDateSelect.value).toBe('');
+        expect(amountSelect.value).toBe('Amount');
+        expect(descSelect.value).toBe('');
+
+        // Missing required fact_date blocks saveAndParseMapping() until user selects NewDate
+        await saveAndParseMapping();
+        expect(savedMappingPayload).toBeNull();
+        expect(parseCalls).toBe(0);
+        expect(document.getElementById('notification-toast')?.textContent).toContain(
+            'Обязательные поля'
+        );
+
+        factDateSelect.value = 'NewDate';
+        descSelect.value = 'NewDesc';
+        await saveAndParseMapping();
+        expect(parseCalls).toBe(1);
+    });
+
+    it('extracts live FastAPI nested 404 default_mapping and preserves compatible selections across delimiter change (RVW-02)', async () => {
+        server.use(
+            http.post('*/api/v1/import/upload', () =>
+                HttpResponse.json({ file_id: 81, prior_imported_count: 0 })
+            ),
+            http.get('*/api/v1/import/files/81/analyze', () =>
+                HttpResponse.json({
+                    headers: ['Дата,Сумма,Комментарий'],
+                    sample_rows: [{ 'Дата,Сумма,Комментарий': '01.11.2026,-450,Метро' }],
+                    total_rows: 1,
+                    delimiter: ';',
+                })
+            ),
+            http.get('*/api/v1/import/mappings/1', () =>
+                HttpResponse.json(
+                    {
+                        detail: {
+                            message: {
+                                message: 'No saved mapping found',
+                                default_mapping: {
+                                    fact_date: 'Дата',
+                                    amount: 'Сумма',
+                                },
+                            },
+                            status_code: 404,
+                        },
+                    },
+                    { status: 404 }
+                )
+            ),
+            http.get('*/api/v1/import/files/81/preview', ({ request }) => {
+                const url = new URL(request.url);
+                const delimiter = url.searchParams.get('delimiter');
+                if (delimiter === ',') {
+                    return HttpResponse.json({
+                        headers: ['Дата', 'Сумма', 'Комментарий'],
+                        sample_rows: [
+                            { Дата: '01.11.2026', Сумма: '-450', Комментарий: 'Метро' },
+                        ],
+                        total_rows: 1,
+                        delimiter: ',',
+                    });
+                }
+                return HttpResponse.json({
+                    headers: ['Дата,Сумма,Комментарий'],
+                    sample_rows: [{ 'Дата,Сумма,Комментарий': '01.11.2026,-450,Метро' }],
+                    total_rows: 1,
+                    delimiter: ';',
+                });
+            })
+        );
+
+        await initBankImportPage();
+        (document.getElementById('bank-selector') as HTMLSelectElement).value = '1';
+        await onBankSelected();
+
+        attachMockCsvFile('Дата,Сумма,Комментарий\n01.11.2026,-450,Метро');
+        await uploadCSV(new Event('submit', { cancelable: true }));
+
+        expect(document.getElementById('step-3-mapping')!.style.display).toBe('block');
+        // Under initial wrong delimiter ';', 'Дата' and 'Сумма' are not present yet
+        expect((document.getElementById('mapping-fact_date') as HTMLSelectElement).value).toBe('');
+        expect((document.getElementById('mapping-amount') as HTMLSelectElement).value).toBe('');
+
+        // Switching delimiter to ',' reveals ['Дата', 'Сумма', 'Комментарий'] and applies preserved default_mapping
+        const delimiterSelect = document.getElementById('mapping-delimiter') as HTMLSelectElement;
+        delimiterSelect.value = ',';
+        await onDelimiterChange();
+
+        expect((document.getElementById('mapping-fact_date') as HTMLSelectElement).value).toBe(
+            'Дата'
+        );
+        expect((document.getElementById('mapping-amount') as HTMLSelectElement).value).toBe(
+            'Сумма'
+        );
+
+        // User picks 'Комментарий' for description, then switches back to ';' -> incompatible columns drop cleanly
+        (document.getElementById('mapping-description') as HTMLSelectElement).value = 'Комментарий';
+        delimiterSelect.value = ';';
+        await onDelimiterChange();
+
+        expect((document.getElementById('mapping-fact_date') as HTMLSelectElement).value).toBe('');
+        expect((document.getElementById('mapping-description') as HTMLSelectElement).value).toBe(
+            ''
+        );
+    });
+
+    it('unwraps structured backend error_handler and validation_error_handler envelopes without [object Object] (RVW-03)', async () => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            `<form id="create-bank-form">
+                <input id="new-bank-code" value="bad" />
+                <input id="new-bank-name" value="Bad Bank" />
+            </form>`
+        );
+
+        server.use(
+            http.post('*/api/v1/import/upload', () =>
+                HttpResponse.json(
+                    {
+                        detail: {
+                            message: 'Некорректный CSV-заголовок',
+                            status_code: 400,
+                        },
+                    },
+                    { status: 400 }
+                )
+            ),
+            http.post('*/api/v1/import/banks', () =>
+                HttpResponse.json(
+                    {
+                        detail: {
+                            message: 'Validation error',
+                            errors: [{ field: 'code', message: 'Банк с таким кодом уже существует' }],
+                        },
+                    },
+                    { status: 422 }
+                )
+            )
+        );
+
+        await initBankImportPage();
+        (document.getElementById('bank-selector') as HTMLSelectElement).value = '1';
+        await onBankSelected();
+
+        attachMockCsvFile('broken');
+        await uploadCSV(new Event('submit', { cancelable: true }));
+
+        const uploadToast = document.getElementById('notification-toast')?.textContent || '';
+        expect(uploadToast).toContain('Некорректный CSV-заголовок');
+        expect(uploadToast).not.toContain('[object Object]');
+
+        await createBank(new Event('submit', { cancelable: true }));
+        const bankToast = document.getElementById('notification-toast')?.textContent || '';
+        expect(bankToast).toContain('Банк с таким кодом уже существует');
+        expect(bankToast).not.toContain('[object Object]');
     });
 });

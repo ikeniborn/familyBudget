@@ -3,6 +3,7 @@
  */
 
 import {
+    isDelimiterCompatible,
     isMappingCompatibleWithHeaders,
     loadSavedMapping,
     parseWithMapping,
@@ -18,14 +19,31 @@ import type {
     UploadSource,
 } from './types';
 import {
+    extractApiErrorMessage,
     priorImportNotice,
     showConfirmDialog,
     showNotification,
     updateProgressIndicator,
 } from './uiHelpers';
 
+export interface UploadWorkflowGuard {
+    seq: number;
+    targetBankId: number;
+    signal?: AbortSignal;
+}
+
 interface NotifiedError extends Error {
     alreadyNotified?: boolean;
+}
+
+function isUploadWorkflowStale(guard?: UploadWorkflowGuard): boolean {
+    if (!guard) return false;
+    const state = getState();
+    return (
+        Boolean(guard.signal?.aborted) ||
+        guard.seq !== state.uploadWorkflowSeq ||
+        state.selectedBankId !== guard.targetBankId
+    );
 }
 
 function setButtonLoadingState(btn: HTMLButtonElement | null, loadingText: string): void {
@@ -130,8 +148,8 @@ export async function confirmDeleteBank(): Promise<void> {
         });
 
         if (!response.ok) {
-            const error = (await response.json().catch(() => ({}))) as { detail?: string };
-            throw new Error(error.detail || 'Не удалось удалить банк');
+            const error = await response.json().catch(() => ({}));
+            throw new Error(extractApiErrorMessage(error, 'Не удалось удалить банк'));
         }
 
         const result = (await response.json()) as { message: string };
@@ -185,8 +203,8 @@ export async function createBank(event: Event): Promise<void> {
         });
 
         if (!response.ok) {
-            const error = (await response.json().catch(() => ({}))) as { detail?: string };
-            throw new Error(error.detail || 'Не удалось создать банк');
+            const error = await response.json().catch(() => ({}));
+            throw new Error(extractApiErrorMessage(error, 'Не удалось создать банк'));
         }
 
         const newBank = (await response.json()) as BankProvider;
@@ -377,14 +395,13 @@ export async function clearStagingByBank(explicitIds: number[] | null = null): P
     });
 
     if (!deleteResponse.ok) {
-        const errorData = (await deleteResponse.json().catch(() => ({}))) as {
-            detail?: string | { message?: string };
-        };
-        const detail =
-            typeof errorData.detail === 'string'
-                ? errorData.detail
-                : errorData.detail?.message || 'Не удалось очистить предыдущий черновик staging';
-        throw new Error(detail);
+        const errorData = await deleteResponse.json().catch(() => ({}));
+        throw new Error(
+            extractApiErrorMessage(
+                errorData,
+                'Не удалось очистить предыдущий черновик staging'
+            )
+        );
     }
 }
 
@@ -401,27 +418,61 @@ export function switchUploadSource(source: UploadSource): void {
     }
 }
 
-export async function analyzeFile(fileId: number): Promise<void> {
+export async function analyzeFile(fileId: number, guard?: UploadWorkflowGuard): Promise<void> {
+    if (isUploadWorkflowStale(guard)) {
+        return;
+    }
+
     const state = getState();
     const loadingNotification = showNotification('Анализ файла...', 'loading');
+    const controller = new AbortController();
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+    }, 30000);
+
+    const onParentAbort = (): void => {
+        controller.abort();
+    };
+
+    if (guard?.signal) {
+        if (guard.signal.aborted) {
+            clearTimeout(timeoutId);
+            if (loadingNotification?.isConnected) {
+                loadingNotification.remove();
+            }
+            return;
+        }
+        guard.signal.addEventListener('abort', onParentAbort, { once: true });
+    }
 
     try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 30000);
-
         const response = await fetch(`/api/v1/import/files/${fileId}/analyze`, {
             credentials: 'include',
             signal: controller.signal,
         });
 
-        clearTimeout(timeoutId);
+        if (isUploadWorkflowStale(guard) || (guard && state.uploadedFileId !== fileId)) {
+            if (loadingNotification?.isConnected) {
+                loadingNotification.remove();
+            }
+            return;
+        }
 
         if (!response.ok) {
-            const errorData = (await response.json().catch(() => ({}))) as { detail?: string };
-            throw new Error(errorData.detail || 'Failed to analyze file');
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(extractApiErrorMessage(errorData, 'Failed to analyze file'));
         }
 
         const data = (await response.json()) as AnalyzeResponse;
+        if (isUploadWorkflowStale(guard) || (guard && state.uploadedFileId !== fileId)) {
+            if (loadingNotification?.isConnected) {
+                loadingNotification.remove();
+            }
+            return;
+        }
+
         state.csvHeaders = data.headers || [];
         state.csvSampleRows = data.sample_rows || [];
         state.csvDelimiter = data.delimiter;
@@ -437,13 +488,24 @@ export async function analyzeFile(fileId: number): Promise<void> {
             }
         }, 2000);
     } catch (error) {
-        console.error('Analyze error:', error);
         if (loadingNotification?.isConnected) {
             loadingNotification.remove();
         }
 
+        if (
+            !timedOut &&
+            ((error instanceof Error && error.name === 'AbortError') ||
+                isUploadWorkflowStale(guard))
+        ) {
+            const cancelledError: NotifiedError = new Error('Upload workflow cancelled');
+            cancelledError.alreadyNotified = true;
+            throw cancelledError;
+        }
+
+        console.error('Analyze error:', error);
+
         let errorMessage: string;
-        if (error instanceof Error && error.name === 'AbortError') {
+        if (timedOut || (error instanceof Error && error.name === 'AbortError')) {
             errorMessage =
                 'Превышено время ожидания (30 сек). Попробуйте загрузить файл меньшего размера или проверьте подключение к серверу.';
         } else if (error instanceof Error && error.message.includes('Failed to fetch')) {
@@ -457,10 +519,17 @@ export async function analyzeFile(fileId: number): Promise<void> {
         const analyzeError: NotifiedError = new Error(errorMessage);
         analyzeError.alreadyNotified = true;
         throw analyzeError;
+    } finally {
+        clearTimeout(timeoutId);
+        guard?.signal?.removeEventListener('abort', onParentAbort);
     }
 }
 
-export async function routeAfterFileAnalysis(): Promise<void> {
+export async function routeAfterFileAnalysis(guard?: UploadWorkflowGuard): Promise<void> {
+    if (isUploadWorkflowStale(guard)) {
+        return;
+    }
+
     const state = getState();
     const forceMappingEl = document.getElementById(
         'force-mapping-checkbox'
@@ -468,13 +537,17 @@ export async function routeAfterFileAnalysis(): Promise<void> {
     const forceMapping = Boolean(forceMappingEl?.checked);
 
     await loadSavedMapping(state.selectedBankId);
+    if (isUploadWorkflowStale(guard)) {
+        return;
+    }
 
     const hasCompatibleSavedMapping =
         Boolean(state.savedMappingId) &&
+        isDelimiterCompatible(state.savedTransformations?.delimiter, state.csvDelimiter) &&
         isMappingCompatibleWithHeaders(state.currentMapping, state.csvHeaders);
 
     if (!forceMapping && hasCompatibleSavedMapping) {
-        await parseWithMapping();
+        await parseWithMapping(guard);
         return;
     }
 
@@ -512,6 +585,15 @@ export async function uploadFromGoogleSheets(event: Event): Promise<void> {
         return;
     }
 
+    const targetBankId = state.selectedBankId;
+    const seq = ++state.uploadWorkflowSeq;
+    if (state.uploadWorkflowAbort) {
+        state.uploadWorkflowAbort.abort();
+    }
+    const controller = new AbortController();
+    state.uploadWorkflowAbort = controller;
+    const guard: UploadWorkflowGuard = { seq, targetBankId, signal: controller.signal };
+
     const btn = document.getElementById('google-sheets-btn') as HTMLButtonElement | null;
     setButtonLoadingState(btn, 'Загрузка...');
 
@@ -522,26 +604,27 @@ export async function uploadFromGoogleSheets(event: Event): Promise<void> {
                 'Content-Type': 'application/json',
             },
             credentials: 'include',
+            signal: controller.signal,
             body: JSON.stringify({
                 google_sheets_url: url,
-                bank_provider_id: state.selectedBankId,
+                bank_provider_id: targetBankId,
             }),
         });
 
+        if (isUploadWorkflowStale(guard)) {
+            return;
+        }
+
         if (!response.ok) {
-            const errorData = (await response.json().catch(() => ({}))) as {
-                detail?: string | { msg?: string };
-            };
-            const errorMessage =
-                typeof errorData.detail === 'string'
-                    ? errorData.detail
-                    : errorData.detail?.msg ||
-                      JSON.stringify(errorData.detail) ||
-                      'Ошибка загрузки';
-            throw new Error(errorMessage);
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(extractApiErrorMessage(errorData, 'Ошибка загрузки'));
         }
 
         const result = (await response.json()) as UploadResponse;
+        if (isUploadWorkflowStale(guard)) {
+            return;
+        }
+
         state.uploadedFileId = result.file_id;
         state.uploadedFileParsed = false;
 
@@ -550,9 +633,18 @@ export async function uploadFromGoogleSheets(event: Event): Promise<void> {
             recognitionEl.textContent = priorImportNotice(result);
         }
 
-        await analyzeFile(result.file_id);
-        await routeAfterFileAnalysis();
+        await analyzeFile(result.file_id, guard);
+        if (isUploadWorkflowStale(guard)) {
+            return;
+        }
+        await routeAfterFileAnalysis(guard);
     } catch (error) {
+        if (
+            (error instanceof Error && error.name === 'AbortError') ||
+            isUploadWorkflowStale(guard)
+        ) {
+            return;
+        }
         console.error('Google Sheets upload error:', error);
         const notifiedErr = error as NotifiedError | undefined;
         if (!notifiedErr?.alreadyNotified) {
@@ -560,7 +652,14 @@ export async function uploadFromGoogleSheets(event: Event): Promise<void> {
             showNotification(`Ошибка: ${msg}`, 'error');
         }
     } finally {
-        restoreUploadButton(btn, 'Загрузить из Google Sheets', true);
+        const supersededByActiveUpload =
+            state.uploadWorkflowAbort !== null && state.uploadWorkflowAbort !== controller;
+        if (state.uploadWorkflowAbort === controller) {
+            state.uploadWorkflowAbort = null;
+        }
+        if (!supersededByActiveUpload) {
+            restoreUploadButton(btn, 'Загрузить из Google Sheets', true);
+        }
     }
 }
 
@@ -580,6 +679,15 @@ export async function uploadCSV(event: Event): Promise<void> {
         return;
     }
 
+    const targetBankId = state.selectedBankId;
+    const seq = ++state.uploadWorkflowSeq;
+    if (state.uploadWorkflowAbort) {
+        state.uploadWorkflowAbort.abort();
+    }
+    const controller = new AbortController();
+    state.uploadWorkflowAbort = controller;
+    const guard: UploadWorkflowGuard = { seq, targetBankId, signal: controller.signal };
+
     const uploadBtn = document.getElementById('upload-btn') as HTMLButtonElement | null;
     setButtonLoadingState(uploadBtn, 'Загрузка...');
 
@@ -587,27 +695,28 @@ export async function uploadCSV(event: Event): Promise<void> {
         const formData = new FormData();
         formData.append('file', file);
 
-        const uploadUrl = `/api/v1/import/upload?bank_provider_id=${state.selectedBankId}`;
+        const uploadUrl = `/api/v1/import/upload?bank_provider_id=${targetBankId}`;
         const response = await fetch(uploadUrl, {
             method: 'POST',
             credentials: 'include',
+            signal: controller.signal,
             body: formData,
         });
 
+        if (isUploadWorkflowStale(guard)) {
+            return;
+        }
+
         if (!response.ok) {
-            const errorData = (await response.json().catch(() => ({}))) as {
-                detail?: string | { msg?: string };
-            };
-            const errorMessage =
-                typeof errorData.detail === 'string'
-                    ? errorData.detail
-                    : errorData.detail?.msg ||
-                      JSON.stringify(errorData.detail) ||
-                      'Upload failed';
-            throw new Error(errorMessage);
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(extractApiErrorMessage(errorData, 'Upload failed'));
         }
 
         const result = (await response.json()) as UploadResponse;
+        if (isUploadWorkflowStale(guard)) {
+            return;
+        }
+
         state.uploadedFileId = result.file_id;
         state.uploadedFileParsed = false;
 
@@ -616,9 +725,18 @@ export async function uploadCSV(event: Event): Promise<void> {
             recognitionEl.textContent = priorImportNotice(result);
         }
 
-        await analyzeFile(result.file_id);
-        await routeAfterFileAnalysis();
+        await analyzeFile(result.file_id, guard);
+        if (isUploadWorkflowStale(guard)) {
+            return;
+        }
+        await routeAfterFileAnalysis(guard);
     } catch (error) {
+        if (
+            (error instanceof Error && error.name === 'AbortError') ||
+            isUploadWorkflowStale(guard)
+        ) {
+            return;
+        }
         console.error('Upload error:', error);
         const notifiedErr = error as NotifiedError | undefined;
         if (!notifiedErr?.alreadyNotified) {
@@ -626,7 +744,14 @@ export async function uploadCSV(event: Event): Promise<void> {
             showNotification(`Ошибка загрузки: ${msg}`, 'error');
         }
     } finally {
-        restoreUploadButton(uploadBtn, 'Загрузить и разобрать', false);
+        const supersededByActiveUpload =
+            state.uploadWorkflowAbort !== null && state.uploadWorkflowAbort !== controller;
+        if (state.uploadWorkflowAbort === controller) {
+            state.uploadWorkflowAbort = null;
+        }
+        if (!supersededByActiveUpload) {
+            restoreUploadButton(uploadBtn, 'Загрузить и разобрать', false);
+        }
     }
 }
 
