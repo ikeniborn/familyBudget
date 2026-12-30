@@ -1,0 +1,302 @@
+/* Bank Import Wizard & Enrichment Workspace Styles */
+
+/* Filter sidebar */
+.filter-sidebar {
+    flex: 0 0 clamp(12rem, 19vw, 17rem);
+    align-self: flex-start;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    background: oklch(var(--b1));
+    border: 1px solid oklch(var(--b3));
+    padding: 0.75rem;
+    position: sticky;
+    top: calc(4.5rem + env(safe-area-inset-top));
+    max-height: calc(100dvh - 5rem - env(safe-area-inset-top));
+    overflow-y: auto;
+}
+.filter-sidebar .filter-content {
+    overflow-y: auto;
+    min-height: 0;
+}
+.filter-sidebar > :not(.filter-content) {
+    flex-shrink: 0;
+}
+.filter-sidebar.collapsed .filter-content {
+    display: none;
+}
+.filter-sidebar-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    cursor: pointer;
+    padding: 0.25rem;
+}
+.filter-sidebar.collapsed .filter-toggle-icon {
+    transform: rotate(-90deg);
+}
+.enrichment-secondary {
+    border-top: 1px solid oklch(var(--b3));
+    padding-top: 0.5rem;
+}
+.enrichment-secondary summary {
+    cursor: pointer;
+}
+
+/* Filter chips */
+.filter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.25rem 0.75rem;
+    background: oklch(var(--p) / 0.1);
+    border: 1px solid oklch(var(--p) / 0.3);
+    border-radius: 1.25rem;
+    font-size: 0.8125rem;
+    margin: 0.125rem;
+}
+.filter-chip button {
+    background: none;
+    border: none;
+    cursor: pointer;
+    padding: 0;
+    line-height: 1;
+    opacity: 0.7;
+}
+.filter-chip button:hover {
+    opacity: 1;
+}
+
+/* Bulk panel for filtered records */
+.bulk-panel-filtered {
+    background: linear-gradient(135deg, oklch(var(--p)) 0%, oklch(var(--pf)) 100%);
+    color: oklch(var(--pc));
+    padding: 1rem;
+    border-radius: 0.75rem;
+    margin-bottom: 1rem;
+}
+.bulk-panel-filtered select {
+    background: oklch(var(--b1));
+    color: oklch(var(--bc));
+    height: 3rem;
+    min-height: 3rem;
+}
+
+/* Inline category picker in table cells */
+.article-cell-picker {
+    min-width: 0;
+    width: 100%;
+}
+.article-cell-picker > button,
+.article-cell-picker .choices__list--single,
+.article-cell-picker .choices__list--single [data-item] {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.article-cell-picker .choices {
+    margin: 0;
+}
+.article-cell-picker .choices__inner {
+    min-height: 2.5rem;
+    padding: 0.25rem 0.5rem;
+}
+.article-cell-picker .choices__list--dropdown {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    z-index: 9999;
+}
+
+/* Empty field highlight */
+.empty-field {
+    background: oklch(var(--wa) / 0.15) !important;
+}
+
+/* Row highlight animation */
+.highlight-row {
+    animation: highlightPulse 0.5s ease-out;
+}
+@keyframes highlightPulse {
+    0% { background: oklch(var(--wa) / 0.3); }
+    100% { background: transparent; }
+}
+
+/* Filter counter badge */
+.filter-count-badge {
+    background: oklch(var(--p));
+    color: oklch(var(--pc));
+    padding: 0.125rem 0.5rem;
+    border-radius: 9999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+/* ==========================================================================
+   SPREADSHEET-LIKE TABLE STYLES
+   ========================================================================== */
+
+/* Table layout for column resizing */
+.staging-table {
+    table-layout: fixed;
+    width: 100%;
+    border-collapse: collapse;
+}
+
+/* Column resizing */
+.staging-table th {
+    position: relative;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.resize-handle {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 5px;
+    height: 100%;
+    cursor: col-resize;
+    background: transparent;
+    z-index: 10;
+}
+.resize-handle:hover,
+.resize-handle.resizing {
+    background: oklch(var(--p) / 0.5);
+}
+body.resizing-columns {
+    cursor: col-resize !important;
+    user-select: none;
+}
+body.resizing-columns * {
+    cursor: col-resize !important;
+}
+
+/* Cell selection */
+.cell {
+    cursor: cell;
+    border: 1px solid transparent;
+    transition: background 0.1s, border-color 0.1s;
+}
+.cell:hover {
+    background: oklch(var(--b2) / 0.5);
+}
+.cell.selected {
+    background: oklch(var(--p) / 0.2) !important;
+    border-color: oklch(var(--p));
+}
+.cell.selected-range {
+    background: oklch(var(--p) / 0.1) !important;
+    border-color: oklch(var(--p) / 0.5);
+}
+
+/* Row selection */
+.row-selected {
+    background: oklch(var(--wa) / 0.15) !important;
+}
+.row-selected .cell {
+    background: transparent !important;
+}
+
+/* Column selection header highlight */
+.col-header.col-selected {
+    background: oklch(var(--p) / 0.2);
+}
+
+/* Column header clickable */
+.staging-table th[data-col] {
+    cursor: pointer;
+}
+.staging-table th[data-col]:hover {
+    background: oklch(var(--b2));
+}
+
+/* Sticky checkbox column - always visible during horizontal scroll */
+.staging-table th[data-col="checkbox"],
+.staging-table td[data-col="checkbox"] {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    background: oklch(var(--b1));
+}
+.staging-table thead th[data-col="checkbox"] {
+    z-index: 3;  /* Higher z-index for header to stay above body cells */
+}
+.staging-table tbody tr:nth-child(even) td[data-col="checkbox"] {
+    background: oklch(var(--b2));  /* Match zebra striping */
+}
+
+/* Context menu */
+.spreadsheet-context-menu {
+    position: fixed;
+    background: oklch(var(--b1));
+    border: 1px solid oklch(var(--b3));
+    border-radius: 0.5rem;
+    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.15);
+    z-index: 1000;
+    min-width: 220px;
+    padding: 0.25rem 0;
+}
+.context-menu-item {
+    padding: 0.5rem 1rem;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    font-size: 0.875rem;
+    color: oklch(var(--bc));
+}
+.context-menu-item:hover {
+    background: oklch(var(--b2));
+}
+.context-menu-item svg {
+    width: 1rem;
+    height: 1rem;
+    flex-shrink: 0;
+}
+.context-menu-item kbd {
+    margin-left: auto;
+    font-size: 0.6875rem;
+    color: oklch(var(--bc) / 0.5);
+    background: oklch(var(--b2));
+    padding: 0.125rem 0.375rem;
+    border-radius: 0.25rem;
+}
+.context-menu-divider {
+    height: 1px;
+    background: oklch(var(--b3));
+    margin: 0.25rem 0;
+}
+
+/* Status bar */
+.spreadsheet-status-bar {
+    background: oklch(var(--b2));
+    border-top: 1px solid oklch(var(--b3));
+    padding: 0.5rem 1rem;
+    font-size: 0.8125rem;
+    display: flex;
+    gap: 1.5rem;
+    flex-wrap: wrap;
+    align-items: center;
+    margin-top: 1rem;
+    border-radius: 0.5rem;
+}
+.status-item {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+}
+.status-item .label {
+    color: oklch(var(--bc) / 0.7);
+}
+.status-item .value {
+    font-weight: 600;
+}
+.status-last-action {
+    margin-left: auto;
+    color: oklch(var(--su));
+    font-style: italic;
+}

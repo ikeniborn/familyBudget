@@ -75,6 +75,14 @@ const builds = [
     globalName: 'AIQuickAddApp'
   },
 
+  // === Bank Import wizard & enrichment table (bank-import-wizard-modularization) ===
+  {
+    name: 'bankImport',
+    input: 'frontend/web/static/js/bankImport/index.ts',
+    output: 'frontend/web/static/js/bankImport.min.js',
+    globalName: 'BankImportApp'
+  },
+
   // === AI import categorization (ai-assisted-transaction-input, phase 4) ===
   {
     name: 'aiImportAssist',
