@@ -273,6 +273,26 @@ function renderPopoverOptions(popover: HTMLElement, session: ActiveComboboxSessi
     updateActiveHighlight(listbox, searchInput, session.activeIndex, true);
 }
 
+function scrollOptionIntoListboxView(
+    listbox: HTMLElement,
+    optionEl: HTMLElement
+): void {
+    if (listbox.clientHeight > 0 && optionEl.offsetHeight > 0) {
+        const optTop = optionEl.offsetTop;
+        const optBottom = optTop + optionEl.offsetHeight;
+        if (optTop < listbox.scrollTop) {
+            listbox.scrollTop = optTop;
+        } else if (optBottom > listbox.scrollTop + listbox.clientHeight) {
+            listbox.scrollTop = optBottom - listbox.clientHeight;
+        }
+        return;
+    }
+
+    if (typeof optionEl.scrollIntoView === 'function') {
+        optionEl.scrollIntoView({ block: 'nearest' });
+    }
+}
+
 function updateActiveHighlight(
     listbox: HTMLElement,
     searchInput: HTMLInputElement | null,
@@ -289,8 +309,8 @@ function updateActiveHighlight(
             if (el.id && searchInput) {
                 searchInput.setAttribute('aria-activedescendant', el.id);
             }
-            if (scrollIntoView && typeof el.scrollIntoView === 'function') {
-                el.scrollIntoView({ block: 'nearest' });
+            if (scrollIntoView) {
+                scrollOptionIntoListboxView(listbox, el);
             }
         }
     });
@@ -393,6 +413,7 @@ function ensureCategoryPopoverElement(): HTMLElement {
             searchInput.value
         );
         activeSession.activeIndex = 0;
+        listbox.scrollTop = 0;
         renderPopoverOptions(popover, activeSession);
     });
     searchInput.addEventListener('keydown', handlePopoverKeyDown);
@@ -512,6 +533,15 @@ function openSharedCategoryPopover(params: {
     }
 
     positionCategoryPopover(popover, params.anchorTrigger);
+
+    const listbox = popover.querySelector('.category-combobox-list') as HTMLElement | null;
+    if (listbox) {
+        if (activeSession.activeIndex <= 0) {
+            listbox.scrollTop = 0;
+        }
+        updateActiveHighlight(listbox, searchInput, activeSession.activeIndex, true);
+    }
+
     searchInput?.focus({ preventScroll: true });
 }
 
