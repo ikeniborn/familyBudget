@@ -198,7 +198,11 @@ export function positionCategoryMenu(menu: HTMLElement): void {
     }
 }
 
-function renderPopoverOptions(popover: HTMLElement, session: ActiveComboboxSession): void {
+function renderPopoverOptions(
+    popover: HTMLElement,
+    session: ActiveComboboxSession,
+    scrollActiveIntoView = true
+): void {
     const listbox = popover.querySelector('.category-combobox-list') as HTMLElement | null;
     const searchInput = popover.querySelector(
         '.category-combobox-search'
@@ -270,7 +274,27 @@ function renderPopoverOptions(popover: HTMLElement, session: ActiveComboboxSessi
         listbox.appendChild(item);
     });
 
-    updateActiveHighlight(listbox, searchInput, session.activeIndex, true);
+    updateActiveHighlight(listbox, searchInput, session.activeIndex, scrollActiveIntoView);
+}
+
+function scrollOptionIntoListboxView(
+    listbox: HTMLElement,
+    optionEl: HTMLElement
+): void {
+    if (listbox.clientHeight > 0 && optionEl.offsetHeight > 0) {
+        const optTop = optionEl.offsetTop;
+        const optBottom = optTop + optionEl.offsetHeight;
+        if (optTop < listbox.scrollTop) {
+            listbox.scrollTop = optTop;
+        } else if (optBottom > listbox.scrollTop + listbox.clientHeight) {
+            listbox.scrollTop = optBottom - listbox.clientHeight;
+        }
+        return;
+    }
+
+    if (typeof optionEl.scrollIntoView === 'function') {
+        optionEl.scrollIntoView({ block: 'nearest' });
+    }
 }
 
 function updateActiveHighlight(
@@ -289,8 +313,8 @@ function updateActiveHighlight(
             if (el.id && searchInput) {
                 searchInput.setAttribute('aria-activedescendant', el.id);
             }
-            if (scrollIntoView && typeof el.scrollIntoView === 'function') {
-                el.scrollIntoView({ block: 'nearest' });
+            if (scrollIntoView) {
+                scrollOptionIntoListboxView(listbox, el);
             }
         }
     });
@@ -393,6 +417,7 @@ function ensureCategoryPopoverElement(): HTMLElement {
             searchInput.value
         );
         activeSession.activeIndex = 0;
+        listbox.scrollTop = 0;
         renderPopoverOptions(popover, activeSession);
     });
     searchInput.addEventListener('keydown', handlePopoverKeyDown);
@@ -495,7 +520,7 @@ function openSharedCategoryPopover(params: {
         searchInput.value = '';
     }
 
-    renderPopoverOptions(popover, activeSession);
+    renderPopoverOptions(popover, activeSession, false);
 
     popover.classList.remove('hidden');
     popover.style.display = 'flex';
@@ -512,6 +537,13 @@ function openSharedCategoryPopover(params: {
     }
 
     positionCategoryPopover(popover, params.anchorTrigger);
+
+    const listbox = popover.querySelector('.category-combobox-list') as HTMLElement | null;
+    if (listbox) {
+        listbox.scrollTop = 0;
+        updateActiveHighlight(listbox, searchInput, activeSession.activeIndex, true);
+    }
+
     searchInput?.focus({ preventScroll: true });
 }
 

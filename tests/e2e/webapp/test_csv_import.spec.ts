@@ -409,6 +409,13 @@ test('filtered import preview opens the last category and scopes AI to eligible 
   const articles = [
     { id: 10, name: 'Питание', type: 'expense', is_active: true, parent_id: null },
     { id: 11, name: 'Продукты', type: 'expense', is_active: true, parent_id: 10 },
+    ...Array.from({ length: 17 }, (_, idx) => ({
+      id: 201 + idx,
+      name: `Категория расхода ${String(idx + 1).padStart(2, '0')}`,
+      type: 'expense',
+      is_active: true,
+      parent_id: 10,
+    })),
   ];
   const aiCalls: number[][] = [];
   let aiEnabled = false;
@@ -459,6 +466,24 @@ test('filtered import preview opens the last category and scopes AI to eligible 
   await last.getByRole('button', { name: 'Выберите категорию' }).click();
   const popover = page.locator('#bank-import-category-popover');
   await expect(popover).toBeVisible();
+  const listMetrics = await popover.evaluate((root) => {
+    const listbox = root.querySelector('.category-combobox-list') as HTMLElement;
+    const options = Array.from(root.querySelectorAll('[role="option"]')) as HTMLElement[];
+    const heights = options.map((opt) => opt.getBoundingClientRect().height);
+    const clippedCount = options.filter((opt) => opt.scrollHeight > opt.clientHeight + 2).length;
+    return {
+      optionCount: options.length,
+      clientHeight: listbox.clientHeight,
+      scrollHeight: listbox.scrollHeight,
+      minOptionHeight: Math.min(...heights),
+      clippedCount,
+    };
+  });
+  expect(listMetrics.optionCount).toBe(18);
+  expect(listMetrics.clientHeight).toBeLessThanOrEqual(260);
+  expect(listMetrics.scrollHeight).toBeGreaterThan(listMetrics.clientHeight);
+  expect(listMetrics.minOptionHeight).toBeGreaterThanOrEqual(28);
+  expect(listMetrics.clippedCount).toBe(0);
   await popover.locator('.category-combobox-search').fill('Питание Продукты');
   await popover.getByRole('option', { name: /Продукты/ }).click();
   await expect(last.locator('[data-col=status]')).toHaveText('Нужен счёт');

@@ -1,15 +1,15 @@
 {
   "backend": {
-    "version": "0.8.99",
-    "hash": "de17ce6d",
-    "lastModified": "2026-12-30T17:22:51Z",
+    "version": "0.8.100",
+    "hash": "13635abb",
+    "lastModified": "2026-12-30T20:29:07Z",
     "paths": [
       "backend/",
       "frontend/",
       "package.json",
       "package-lock.json"
     ],
-    "digest": "sha256:c07ed2550fd9c162a5bc9290f0634651f5e37e3923b0897d987c1bda5597bed8"
+    "digest": "sha256:668b28dffa045d4c3523b48ce058df63bf3809908a387b3f952f8d3caac620ee"
   },
   "bot": {
     "version": "0.8.94",
